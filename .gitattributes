@@ -27,3 +27,5 @@ data/glm-dsa/** -text
 # Kestrel: README.md is Kestrel's own, so a merge from upstream keeps it as it is. The driver is set once per clone
 # (git config merge.ours.driver true); a clone without it merges README.md as text.
 README.md merge=ours
+# the built-in chat template is hashed byte for byte (q4_check, tests/qwen4moe/test_check_file.cpp)
+tools/qwen4/chat_template.jinja -text

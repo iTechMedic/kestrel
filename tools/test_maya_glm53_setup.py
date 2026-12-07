@@ -92,15 +92,20 @@ class Setup(unittest.TestCase):
         self.assertNotIn("--kv-resident", cfg["args"])
         self.assertEqual((cfg["model_name"], cfg["sampling"], cfg["reasoning_effort"]),
                          ("glm-5.3", {"temperature": 1.0, "top_p": 0.95}, "max"))
-        # a setup again over a config with streaming on and a window (an older setup, or by hand): not kept
+        # a setup again over a config with streaming on and a window (by hand, or the Models page): kept - opt-in
         p = self.root / "maya-glm-5.3-ud-iq2_m.json"
         old = json.loads(p.read_text())
         old["args"] = [("on" if a == "off" else a) for a in old["args"]] + ["--kv-resident", "32768", "--parallel", "2"]
         p.write_text(json.dumps(old))
         again = self.write(self.dsa, "GLM-5.3-UD-IQ2_M", ("download", "GLM-5.3-UD-IQ2_M"))
+        self.assertEqual((maya.flag_value(again["args"], "--kv-streaming"), maya.flag_value(again["args"], "--kv-resident")),
+                         ("on", "32768"))
+        self.assertEqual(maya.flag_value(again["args"], "--parallel"), "2")        # (the rest kept as before)
+        with patch.object(maya.G53, "KV_STREAMING_BY_HAND", False):                # (the gate closed: not kept)
+            p.write_text(json.dumps(old))
+            again = self.write(self.dsa, "GLM-5.3-UD-IQ2_M", ("download", "GLM-5.3-UD-IQ2_M"))
         self.assertEqual(maya.flag_value(again["args"], "--kv-streaming"), "off")
         self.assertNotIn("--kv-resident", again["args"])
-        self.assertEqual(maya.flag_value(again["args"], "--parallel"), "2")        # (the rest kept as before)
 
     def test_flash_as_before(self):
         with Quiet() as q:
@@ -122,6 +127,31 @@ class Setup(unittest.TestCase):
         xs = self.write(self.flash, "Maya-XS-IQ1_S", ("download", "Maya-XS-IQ1_S"))
         self.assertEqual((xs["sampling"], xs["thinking_budget"]),
                          ({"temperature": 0.7, "top_p": 0.95, "min_p": 0.05}, 8192))   # (Flash Maya-XS's own)
+
+    def test_vision_settings_survive_a_setup_again(self):
+        """A pinned encoder card ("gpu": <n>, serve/server.py) and its settings survive a setup again: the entry
+        vision_step brings is fresh, the config before's gpu / max_tokens win - the user's choice, not the
+        installer's.  Card 0 counts: the kept value must survive as the falsy number it is."""
+        vnew = {"exe": "/bin/maya-vision", "mmproj": "/m/mmproj.gguf", "model": "/m/vocab.gguf", "gpu": True}
+        with Quiet():
+            cfg = json.loads(maya.write_config(self.a, self.pc, {}, self.flash, "Maya-M", 131072,
+                                               self.root / "models", dict(vnew), ("download", "Maya-M")).read_text())
+        self.assertEqual(cfg["vision"], vnew)                                   # (a first setup: the fresh entry)
+        p = self.root / "maya-maya-m.json"
+        old = json.loads(p.read_text())
+        old["vision"] = {**old["vision"], "gpu": 0, "max_tokens": 2048}         # (pinned to the second card)
+        p.write_text(json.dumps(old))
+        with Quiet():
+            again = json.loads(maya.write_config(self.a, self.pc, {}, self.flash, "Maya-M", 131072,
+                                                 self.root / "models", dict(vnew), ("download", "Maya-M")).read_text())
+        self.assertEqual(again["vision"], {**vnew, "gpu": 0, "max_tokens": 2048})   # (kept, both)
+        off = json.loads(p.read_text())                                         # (Images off: the Models page)
+        off["vision_off"] = off.pop("vision")
+        p.write_text(json.dumps(off))
+        with Quiet():
+            back = json.loads(maya.write_config(self.a, self.pc, {}, self.flash, "Maya-M", 131072,
+                                                self.root / "models", dict(vnew), ("download", "Maya-M")).read_text())
+        self.assertEqual((back["vision"]["gpu"], back["vision"]["max_tokens"]), (0, 2048))   # (vision_off too)
 
     def test_glm53_defaults_never_flash_quant_values(self):
         sampling, effort = maya.g53_defaults(("download", "Maya-XS-IQ1_S"), "Maya-XS-IQ1_S")   # (a tier Flash tuned)

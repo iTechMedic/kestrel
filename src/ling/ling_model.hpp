@@ -86,6 +86,7 @@ struct Options {
     double pin_ram_gib = -1.0;       // < 0: derive from host available RAM; 0: off; > 0: explicit cap in GiB
     double ram_cap_gib = -1.0;       // < 0: auto (avail - 8 GiB); >= 0: cap RAM expert tier (remainder goes to NVMe SSD)
     std::vector<int> gpus = {0};     // CUDA device ordinals (layer split when size > 1)
+    std::vector<int> layer_split;    // optional per-GPU layer counts summing to n_layers (empty = even MoE split)
     bool auto_sort_gpus = true;      // sort GPUs non-display & larger VRAM first by default (--no-auto-sort-gpus opts out)
     OffloadMode offload = OffloadMode::kAuto;
     int mix_k_gpu = 1;               // in kMix mode, max misses fetched on GPU per layer
@@ -239,6 +240,8 @@ private:
     struct Layer {
         int dev_idx = 0;
         bool kda = false;
+        int kvr_slot = -1;      // this layer's place in its GPU's kept K/V tiles (prompt only; -1 = none)
+        int kvr_filled = 0;     // kept tiles written so far in this prompt
         const float* attn_norm = nullptr;
         const float* ffn_norm = nullptr;
         // KDA
@@ -361,6 +364,7 @@ private:
         float* d_top_pair = nullptr;
         float* h_top_pair = nullptr;
         hy4::k::FetchScratch fxs;
+        size_t stage_bytes = 0;   // fxs.stage's size: fxs.n_stage blobs of the largest trunk expert (see stage_for)
         int* h_step = nullptr;
         int* h_ids = nullptr;
         float* h_w = nullptr;
@@ -376,6 +380,9 @@ private:
         uint16_t *pf_x16 = nullptr, *pf_w16 = nullptr;
         float *pf_tmp = nullptr;
         size_t pf_tmp_bytes = 0;
+        uint8_t* kvr_buf = nullptr;   // a long prompt's kept expanded MLA K/V tiles (ling_kv_reuse.hpp)
+        size_t kvr_bytes = 0;
+        int kvr_tiles = 0;            // tiles kept a layer
         int *pf_ids = nullptr, *pf_bounds = nullptr, *pf_tok = nullptr, *pf_row_of = nullptr;
         int *pf_pmap[2] = {nullptr, nullptr};
         float *pf_w = nullptr;
@@ -478,6 +485,8 @@ private:
     std::string last_kernel_;
 
     void* dev_alloc(Gpu& g, size_t bytes);
+    void kv_reuse_begin(int pos0, int n);   // a prompt's kept K/V tiles: sized from free VRAM (or none)
+    void kv_reuse_release();
     void* host_alloc(Gpu& g, size_t bytes);
     void set_dev(int dev);
     void check_token_id(int tok, const char* where) const;
@@ -503,6 +512,7 @@ private:
     void mla_decode(Gpu& gp, Layer& l, int il, bool seam, bool add_to_x = true);
     void ffn_dense_decode(Gpu& gp, Layer& l, int il, bool seam, const float* next_norm = nullptr);
     void ffn_moe_decode(Gpu& gp, Layer& l, int il, bool seam, const float* next_norm = nullptr);
+    hy4::k::FetchScratch stage_for(const Gpu& gp, const Layer& l) const;
     void mtp_prefill_prompt(const int* tokens, int n, int pos0);
 
     void gemm_mat(Gpu& gp, const Mat& m, const uint16_t* a16, int T, float* out_f32);

@@ -26,6 +26,10 @@ helper GPU, at contexts up to 256K. What each release changes: [releases](https:
   levels, a Models page that downloads, loads and deletes models, a Turbo button, a one-command setup, and Kestrel's
   own color schemes.
 
+The Qwen4 engine (`src/qwen4moe/`) ships under its own licence, the Project Maya Attribution License 1.0:
+*Qwen4 engine by Peasant Smith / Project Maya - https://github.com/mw00/project-maya* — [LICENSES.md](LICENSES.md)
+lists the paths.
+
 ## Quick start
 
 ```sh
