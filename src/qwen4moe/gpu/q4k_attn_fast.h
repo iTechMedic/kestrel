@@ -15,6 +15,7 @@
 #include "q4k_moe.h"
 
 #include <cstdint>
+#include <cstring>
 
 constexpr int q4k_attn_fast_nt    = 256;
 #if defined(Q4_GPU_CUDA)
@@ -147,10 +148,10 @@ Q4_DEV void q4k_attn_fast(const q4_item & it, unsigned char * lds, const q4a_att
                         const uint8_t * krow = q4a_k_row(a.kv, st.slot, cell, g);
                         const uint8_t * bp   = krow + (size_t) b_id * 34u;
                         uint16_t        dh;
-                        __builtin_memcpy(&dh, bp, 2);
+                        memcpy(&dh, bp, 2);
                         const float d = q4_f16_to_f32(dh);
                         uint32_t    qw[2];
-                        __builtin_memcpy(qw, bp + 2 + sub8, 8);
+                        memcpy(qw, bp + 2 + sub8, 8);
                         const float k0 = (float) (int) (int8_t) (qw[0] & 0xffu);
                         const float k1 = (float) (int) (int8_t) ((qw[0] >> 8) & 0xffu);
                         const float k2 = (float) (int) (int8_t) ((qw[0] >> 16) & 0xffu);
@@ -300,7 +301,7 @@ Q4_DEV void q4k_attn_fast(const q4_item & it, unsigned char * lds, const q4a_att
                     if constexpr (hip_q8_g8) {
                         const uint8_t * bp = q4a_v_row(a.kv, st.slot, cell, g) + (size_t) (tid >> 5) * 34u;
                         uint16_t        dh;
-                        __builtin_memcpy(&dh, bp, 2);
+                        memcpy(&dh, bp, 2);
                         vv = q4_f16_to_f32(dh) * (float) (int) (int8_t) bp[2 + (tid & 31)];
                     } else if constexpr (KT_C != 0xffffffffu) {
                         vv = q4k_kv_val<KT_C>(vr[jj], tid);
