@@ -390,7 +390,7 @@ class Config(unittest.TestCase):
         p, cfg = self.write(CUDA_PC)
         self.assertEqual(p.name, f"maya-{QUANT.lower()}.json")
         self.assertNotIn("backend", cfg)
-        self.assertNotIn("env", cfg)
+        self.assertEqual(cfg.get("env", {}), {"MAYA_GLM_SLOT_KEEP": "1"})   # (Kestrel: every GLM config keeps its conversations)
         self.assertEqual(cfg["args"], ["--glm-pack", str(self.pack), "--max-context", "32768", "--expert-cache",
                                        "auto", "--prefill", "auto", "--kv-streaming", maya.KV_STREAMING, "--kv", "int8"])
         a = args(backend="cuda", parallel=2)
