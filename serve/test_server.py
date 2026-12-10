@@ -2847,6 +2847,7 @@ class IdleUnload(unittest.TestCase):
 
     def test_a_context_reload_after_an_idle_unload_reads_as_running(self):
         # (Kestrel) the Context size's reload starts the engine: its life is "running" after, not "unloaded"
+        self.svc.last_request_at = time.time() - 3600
         self.assertEqual(self.svc.unload(), "unloaded")
         self.engine.stop = self.engine.close
         self.engine.set_context = lambda n: setattr(self.engine, "max_context", n)
@@ -2855,6 +2856,7 @@ class IdleUnload(unittest.TestCase):
         self.assertEqual((self.svc.engine_life(), self.svc.unloaded, self.get("/health")["engine"]),
                          ("running", False, "running"))
         self.assertEqual([m["status"]["value"] for m in self.get("/v1/models")["data"]], ["loaded"])
+        self.assertEqual(self.svc.unload(idle_for=600), "busy")   # (#1529: the idle timer counts from the reload)
 
     def test_a_move_the_table_does_not_list_is_printed_not_refused(self):
         with unittest.mock.patch("builtins.print") as out:

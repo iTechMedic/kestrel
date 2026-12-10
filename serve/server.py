@@ -3831,6 +3831,9 @@ class Service:
             if was == "unloaded":
                 up = not hasattr(self.engine, "alive") or self.engine.alive()
                 self._set_life("running" if up else "unloaded")
+                if up:                                   # (#1529: the idle timer counts from this start, else the idle
+                    with self.status_lock:               #  unload's next turn ends the engine the reload just started)
+                        self.last_request_at = time.time()
             places = max(1, int(getattr(self.engine, "multi", 0) or 1))   # the reloaded engine's conversations
             if places != self.fifo.capacity:
                 self.fifo.set_capacity(places)
