@@ -321,8 +321,9 @@ uint64_t ram_avail() {
             else if (k == "HugePages_Total:") huge_n = kb;
             else if (k == "Hugepagesize:") huge_kb = kb;
             else if (k == "AnonPages:" || k == "Shmem:" || k == "SUnreclaim:" || k == "KernelStack:" ||
-                     k == "PageTables:" || k == "Unevictable:")   // (Unevictable: mlocked pages - with anon ones
-                held += kb << 10;                                  //  in AnonPages too, so it errs low)
+                     k == "PageTables:" || k == "Unevictable:" ||   // (Unevictable: mlocked pages - with anon ones
+                     k == "Percpu:" || k == "VmallocUsed:" || k == "Zswap:")   //  in AnonPages too, so it errs low;
+                held += kb << 10;   //  the last three: the kernel's own and zswap's pool - not the GPU pool's to give back)
             mi.ignore(64, '\n');
         }
         held += (huge_n * huge_kb) << 10;   // (reserved huge pages: neither free nor anyone's anon)

@@ -4228,10 +4228,15 @@ def compile_engine_hip(pc: dict, llama: Path, src: str, soft=False, target: str 
         managed = f"-isystem {(root / 'include').as_posix()}"
         cache = BUILD / "CMakeCache.txt"
         m = re.search(r"^CMAKE_HIP_FLAGS:\w+=(.*)$", cache.read_text(errors="replace"), re.M) if cache.exists() else None
+        def ours(p: str) -> bool:   # (this ROCm's include folder, or another ROCm's that an earlier build put there -
+            #  /opt/rocm-10.1 then the distribution's /usr: its headers must not stay ahead of the new compiler's)
+            return p == (root / "include").as_posix() or (
+                p != "/usr/include" and (Path(p) / "hip" / "hip_runtime.h").is_file())
+
         def unmanaged(flags: str) -> list:   # (the exact pair taken out: not "-isystem <root>/include/hip" or "...2")
             t, out, i = flags.split(), [], 0
             while i < len(t):
-                if t[i] == "-isystem" and i + 1 < len(t) and t[i + 1] == (root / "include").as_posix():
+                if t[i] == "-isystem" and i + 1 < len(t) and ours(t[i + 1]):
                     i += 2
                     continue
                 out.append(t[i])

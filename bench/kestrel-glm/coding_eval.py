@@ -280,10 +280,14 @@ for name, spec, tests in TASKS:
     text, usage, dt = ask(prompt)
     code = code_of(text)
     with tempfile.TemporaryDirectory() as d:
-        open(os.path.join(d, "t.py"), "w").write(code + "\n\n# ---- tests\n" + tests)
+        # (the tests end by printing a marker: an answer that exits early - a __main__ block's sys.exit(0) - never
+        #  reaches them, and that is a fail, not a pass)
+        mark = "CODING-EVAL-TESTS-DONE-" + os.urandom(6).hex()
+        open(os.path.join(d, "t.py"), "w").write(code + "\n\n# ---- tests\n" + tests + f"\nprint({mark!r})\n")
         try:
             p = subprocess.run([sys.executable, "-I", "t.py"], cwd=d, capture_output=True, text=True, timeout=20)
-            ok, err = p.returncode == 0, (p.stderr or p.stdout)[-300:]
+            ok = p.returncode == 0 and mark in p.stdout
+            err = (p.stderr or p.stdout)[-300:] if p.returncode != 0 or p.stderr else "exited before the tests ran"
         except subprocess.TimeoutExpired:
             ok, err = False, "timeout"
     passed += ok

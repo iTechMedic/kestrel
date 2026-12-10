@@ -516,6 +516,13 @@ class HipSetupTests(unittest.TestCase):
         self.assertEqual(conf_for(True, hipflags=f"-isystem {inc}/hipblaslt"),
                          [f"-DCMAKE_HIP_FLAGS=-isystem {inc}/hipblaslt {managed}"])
         self.assertEqual(conf_for(False, cached=f"-isystem {inc}2 {managed}"), [f"-DCMAKE_HIP_FLAGS=-isystem {inc}2"])
+        # another ROCm's include folder an earlier build added (its hip/hip_runtime.h tells it): taken out too, and the
+        # new one in its place where it is shadowed - not the old one's headers ahead of this compiler's
+        old = self.root / "rocm-old" / "include"
+        (old / "hip").mkdir(parents=True)
+        (old / "hip" / "hip_runtime.h").write_text("")
+        self.assertEqual(conf_for(False, cached=f"-g -isystem {old.as_posix()}"), ["-DCMAKE_HIP_FLAGS=-g"])
+        self.assertEqual(conf_for(True, cached=f"-g -isystem {old.as_posix()}"), [f"-DCMAKE_HIP_FLAGS=-g {managed}"])
 
     def test_refresh_without_the_hip_compiler_stops(self):
         build = self.root / "build-hip"

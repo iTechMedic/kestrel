@@ -675,7 +675,9 @@ static int64_t avail_ram_now() {
             if (std::sscanf(line, "MemAvailable: %lld kB", &kb) == 1) break;
         std::fclose(f);
     }
-    return kb > 0 ? (int64_t) kb * 1024 + glmfast::zfs_arc_reclaimable() + glmfast::gpu_pool_reclaimable(kb * 1024) : 0;
+    if (kb <= 0) return 0;
+    const int64_t base = (int64_t) kb * 1024 + glmfast::zfs_arc_reclaimable();   // (the ARC in the base the GPU pool is
+    return base + glmfast::gpu_pool_reclaimable(base);                         //  capped by: not counted twice)
 #endif
 }
 
@@ -1509,8 +1511,10 @@ bool Glm5Model::fast_setup(std::string& err) {
                     if (std::sscanf(line, "MemAvailable: %lld kB", &avail_kb) == 1) break;
                 std::fclose(mf);
             }
-            if (avail_kb > 0)
-                avail_kb += (long long) ((glmfast::zfs_arc_reclaimable() + glmfast::gpu_pool_reclaimable(avail_kb * 1024)) >> 10);
+            if (avail_kb > 0) {   // (the ARC first: the GPU pool is capped by what the rest leaves)
+                avail_kb += (long long) (glmfast::zfs_arc_reclaimable() >> 10);
+                avail_kb += (long long) (glmfast::gpu_pool_reclaimable(avail_kb * 1024) >> 10);
+            }
             double head_gb = 16.0;
             if (const char* h = getenv("MAYA_GLM_RAM_HEADROOM_GB")) head_gb = std::max(0.0, std::atof(h));
             size_t expert_bytes = 0;

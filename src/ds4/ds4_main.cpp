@@ -2289,7 +2289,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
         std::fprintf(stderr, "kestrel ds4 serve: %d conversations at once (--parallel): GEN needs rid=<id>; STOP <rid>\n",
                      nseq);
         if (read_slots > 0)
-            std::fprintf(stderr, "maya ds4 serve: at most %d of the prompts being read take turns a piece at a time "
+            std::fprintf(stderr, "kestrel ds4 serve: at most %d of the prompts being read take turns a piece at a time "
                                  "(MAYA_DS4_READ_SLOTS); the older rest wait whole, in the order they came\n",
                          read_slots);
         std::function<void()> pipe_drain_fn;   // (set below: the pipelined steps in flight, done before the model is used)
@@ -2400,7 +2400,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                 if (read_pieces && read_slots > 0 && !one_piece(a) && multi_reading() >= read_slots) {
                     read_bench.push_back(a);
                     if (read_prof)
-                        std::fprintf(stderr, "maya ds4 serve: request %lld waits for the read turn (%d reading, %zu "
+                        std::fprintf(stderr, "kestrel ds4 serve: request %lld waits for the read turn (%d reading, %zu "
                                              "waiting): %zu tokens to read\n",
                                      a->r.rid, multi_reading(), read_bench.size(), a->r.ids.size() - a->P.done);
                     return;
@@ -2421,7 +2421,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
                 read_bench.pop_front();
                 read_line.push_back(a);   // (behind the one-piece prompts ahead of it: a piece a turn, as the rest)
                 if (read_prof)
-                    std::fprintf(stderr, "maya ds4 serve: request %lld joins the read turn (%d reading, %zu waiting)\n",
+                    std::fprintf(stderr, "kestrel ds4 serve: request %lld joins the read turn (%d reading, %zu waiting)\n",
                                  a->r.rid, multi_reading(), read_bench.size());
             }
         };
@@ -2922,7 +2922,7 @@ int serve(maya::ds4::Model& m, const std::string& eos_list, bool spec, float con
             const double tp = now_ms();
             if (!a->done) read_turn(*a, alone ? a->r.ids.size() : read_piece, alone);
             if (read_prof)
-                std::fprintf(stderr, "maya ds4 serve: read turn: request %lld %s, %zu of %zu read (%.1f ms this turn, "
+                std::fprintf(stderr, "kestrel ds4 serve: read turn: request %lld %s, %zu of %zu read (%.1f ms this turn, "
                                      "%d reading, %zu waiting)\n",
                              a->r.rid, alone ? "alone" : "a piece", a->P.done, a->r.ids.size(), now_ms() - tp,
                              multi_reading(), read_bench.size());
@@ -3380,7 +3380,7 @@ int sampler_test(maya::ds4::Model& m, const std::vector<int>& ids, int n, unsign
             const uint64_t ctr = (1ull << 32) + (uint64_t) i * 64;   // (apart from the plain draws' and each other's)
             if (fresh_on) {
                 if (!back() || !m.step(y, true, err)) {
-                    std::fprintf(stderr, "maya-ds4: --sampler-test: %s\n", err.c_str());
+                    std::fprintf(stderr, "kestrel-ds4: --sampler-test: %s\n", err.c_str());
                     return 1;
                 }
                 fresh.push_back(m.sample(c.t, c.top_p, c.top_k, c.min_p, seed, (2ull << 32) + (uint64_t) i));
