@@ -109,6 +109,7 @@ class KestrelReleases(unittest.TestCase):
         rel = b'{"tag_name": "kestrel-v0.2.0", "html_url": "u", "body": "**Faster.**", "published_at": "p"}'
         u = U.Updater("0.1.0")
         with mock.patch.object(U, "release_repo", return_value=U.KESTREL_REPO), \
+                mock.patch.object(u, "holds", return_value=False), \
                 mock.patch.object(U.urllib.request, "urlopen", return_value=Reply(rel)) as net:
             info = u.check(force=True)
         self.assertIn(f"/repos/{U.KESTREL_REPO}/releases/latest", net.call_args[0][0].full_url)

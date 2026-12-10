@@ -268,10 +268,12 @@ DEVICE_TABLE = re.compile(r"^__device__[ \t]+(?:__align__[ \t]*\((\d+)\)[ \t]*)?
 KEEP_AMD = {"src/kernels/cuda/glm_batch.cu": (1823, 2953), "src/kernels/cuda/glmd_batch.cu": (1691, 1883),
             "src/kernels/cuda/glmd_dec.cu": (271,), "src/kernels/cuda/glmd_volta_idx.cu": (23,),
             "src/kernels/cuda/glm_fast.cu": (11, 37, 1463, 2331, 5350, 5366, 5386, 5419, 5439, 5467, 5477, 5506, 5527, 5556,
-                                             6375, 6580, 6915, 6931, 7972, 8061, 8101, 8183, 8222, 8234)}
+                                             6375, 6580, 6915, 6931, 8016, 8105, 8145, 8227, 8266, 8278)}
 # single lines Intel reads differently, in the copy only: (line, text the line must hold today, Intel's text).  A
-# directive or comment line is replaced whole (any line with a fourth entry), in any other line only the named text.  A source that moved stops the
-# pass.  For a host file whose AMD branch is AMD's API and whose other branch is PTX, and for a field of the device's
+# directive or comment line is replaced whole (any line with a fourth entry), in any other line only the named text.  A line
+# is found by its text where the entries name every line that holds it (patch_sites: then the number is a hint); a
+# text that is on other lines too needs the number, and a source that moved it stops the pass (tools/test_intel_src_pass.py
+# runs every Intel call of the pass, so that fails on the commit that moves it).  For a host file whose AMD branch is AMD's API and whose other branch is PTX, and for a field of the device's
 # properties that has no Intel answer.
 LINE_PATCH = {
     "src/hy4/hy4_kernels.cu": (   # (a kernel's own variables: device_globals, include/maya/sycl_compat/hy4/maya_hy4_sycl.h)
@@ -300,7 +302,7 @@ LINE_PATCH = {
     "src/hy4/hy4_model.cu": (   # (the PCI fields: no Intel answer; Linux's APU carve-out reading: a discrete card's is 0)
         (2161, "(double) gpu_own_free(pr.pciDomainID, pr.pciBusID, pr.pciDeviceID)", "0.0"),
         (6165, "(unsigned) pr.pciBusID, (unsigned) pr.pciDeviceID", "0u, 0u"),
-        (11456, "(unsigned) pr.pciBusID, (unsigned) pr.pciDeviceID", "0u, 0u"),
+        (11460, "(unsigned) pr.pciBusID, (unsigned) pr.pciDeviceID", "0u, 0u"),
         # (the prompt route: its turns timed while the CPU lane's 4-bit copies are on trial too - no hold of 64 chunks
         #  of turns; and two windows settle where both put this PC's chunks clearly on one side of the break-even:
         #  include/maya/sycl_compat/hy4/maya_hy4_sycl.h, route_clear)
@@ -312,7 +314,7 @@ LINE_PATCH = {
     ),
     "src/ds4/ds4_iq.cu": (   # (the gate / up's PAIR form for IQ3_XXS's token form alone: on Intel not RW 1's bits -
                              #  hy4_experts_test's token vs window form - so the token form takes the window's RW 1)
-        (2095, "(T == kIQ2_XXS || (T == kIQ3_XXS && NE == 1))", "(T == kIQ2_XXS)"),
+        (2097, "(T == kIQ2_XXS || (T == kIQ3_XXS && NE == 1))", "(T == kIQ2_XXS)"),
     ),
     "src/program/generate.cpp": (   # (the start's plain line: how the model is held)
         (1150, "const auto st = model.fast_stats();",
@@ -385,40 +387,63 @@ LINE_PATCH = {
         (103, "static bool glm_pin_budget(int device, uint64_t& budget, uint64_t& usage) {",
          "static bool glm_pin_budget(int device, uint64_t& budget, uint64_t& usage) { "
          "if (maya::sycl_compat::glm::plain_tier_on()) return false;"),
-        (665, "const cudaError_t e = cudaHostAlloc(p, bytes, flags);",
+        (706, "const cudaError_t e = cudaHostAlloc(p, bytes, flags);",
          "const cudaError_t e = maya::sycl_compat::glm::tier_alloc(p, bytes, flags);"),
-        (670, "cudaFreeHost(p);", "maya::sycl_compat::glm::tier_free(p);"),
-        (5523, "cudaFreeHost(R.part(i));", "maya::sycl_compat::glm::tier_free(R.part(i));"),
-        (2441, "RAM tier %.2f GB pinned, %lld slots", "RAM tier %.2f GB held, %lld slots"),
+        (711, "cudaFreeHost(p);", "maya::sycl_compat::glm::tier_free(p);"),
+        (5571, "cudaFreeHost(R.part(i));", "maya::sycl_compat::glm::tier_free(R.part(i));"),
+        (2489, "RAM tier %.2f GB pinned, %lld slots", "RAM tier %.2f GB held, %lld slots"),
         # (the drive's look-ahead reads: on by default on Intel, two layers - maya_glm_sycl.h, ahead_default)
-        (2487, 'if (const char* ah = getenv("MAYA_GLM_AHEAD")) F->n_ahead',
+        (2535, 'if (const char* ah = getenv("MAYA_GLM_AHEAD")) F->n_ahead',
          'if (const char* ah = maya::sycl_compat::glm::ahead_default(getenv("MAYA_GLM_AHEAD"))) F->n_ahead'),
         # (the DXGI adapter that is the device: by its name - the Intel device properties carry no LUID)
         (117, "std::memcmp(&desc.AdapterLuid, prop.luid, sizeof prop.luid) == 0",
          "maya::sycl_compat::glm::same_adapter(desc, prop)"),
         (183, "#if defined(MAYA_USE_HIP)", "#if defined(MAYA_USE_SYCL)"),
         # (a disk miss's chunks sent on as they land: the fetch kernel would poll the host for each - off unless asked)
-        (6398, "return v == nullptr || std::atoi(v) != 0;", "return v != nullptr && std::atoi(v) != 0;"),
+        (6446, "return v == nullptr || std::atoi(v) != 0;", "return v != nullptr && std::atoi(v) != 0;"),
         (184, "// no PTX %globaltimer on AMD", "    (void) ns;   // (Intel: no idle link state to keep awake)"),
         (185, "// a wake-up spin needs no exact timing", "#elif defined(MAYA_USE_HIP)"),
-        (8459, "(unsigned) pr.pciBusID, (unsigned) pr.pciDeviceID", "0u, 0u"),
+        (8507, "(unsigned) pr.pciBusID, (unsigned) pr.pciDeviceID", "0u, 0u"),
         # (the token path's layer step: the fetch after this wait is the host's - maya_glm_sycl.h, host_gate_fetch)
-        (7778, "gf::moe_wait(md, g.n_embd, s);",
+        (7826, "gf::moe_wait(md, g.n_embd, s);",
          "maya::sycl_compat::glm::host_fetch_hint(md.fetch_src, g.n_exp_used, Ly.blob); gf::moe_wait(md, g.n_embd, s);"),
     ),
 }
 # maya-hy4's AMD-only conditions (KEEP_AMD above): AMD's device names (gcnArchName), occupancy attribute, register pins
 # and the K-quants' minimum forms its ROCm build chose; Intel takes NVIDIA's plain side
-KEEP_AMD.update({"src/hy4/hy4_kernels.cu": (1287, 3509), "src/hy4/hy4_model.cu": (3248, 3365),
-                 "src/hy4/hy4_vision.cu": (425,), "src/ds4/ds4_iq.cu": (512, 530, 2167, 2513)})
+KEEP_AMD.update({"src/hy4/hy4_kernels.cu": (1287, 3509), "src/hy4/hy4_model.cu": (3253, 3370),
+                 "src/hy4/hy4_vision.cu": (425,), "src/ds4/ds4_iq.cu": (512, 530, 2169, 2515)})
+
+
+def patch_sites(lines: list, name: str) -> dict:
+    """The line each LINE_PATCH entry of `name` patches, found by its text: where every line of the file that holds
+    the text is named (once, or by several entries), those lines in order - wherever they are now, the entry's
+    number is a hint; where the text is on other lines too, the entry's own number, which must hold it."""
+    by_text = {}
+    for n, old, *_ in LINE_PATCH[name]:
+        by_text.setdefault(old, []).append(n)
+    site = {}
+    for old, hints in by_text.items():
+        occ = [i + 1 for i, cur in enumerate(lines) if old in cur]
+        if len(occ) == len(hints):
+            site.update({(h, old): n for h, n in zip(sorted(hints), occ)})
+            continue
+        for h in hints:
+            if not (0 < h <= len(lines) and old in lines[h - 1]):
+                raise ValueError(f"{name}:{h}: LINE_PATCH expects '{old}' there (the file holds it on lines "
+                                 f"{occ[:12]}, the table names {sorted(hints)}: a line moved - give its new number)")
+            site[(h, old)] = h
+    if len(set(site.values())) != len(site):
+        raise ValueError(f"{name}: two LINE_PATCH entries find the same line")
+    return site
 
 
 def line_patch(t: str, name: str) -> str:
     lines = t.split("\n")
+    site = patch_sites(lines, name)
     for n, old, new, *whole in LINE_PATCH[name]:
+        n = site[(n, old)]
         cur = lines[n - 1]
-        if old not in cur:
-            raise ValueError(f"{name}:{n}: LINE_PATCH expects '{old}' there")
         if whole or cur.lstrip().startswith(("#", "//")):
             lines[n - 1] = new + ("\r" if cur.endswith("\r") else "")
         else:
