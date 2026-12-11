@@ -6426,10 +6426,12 @@ struct Model::Impl {
             for (int m = 0; m < l0.nm; ++m)
                 if (member(l0, m).dev == di) FF = std::max(FF, member(l0, m).ffn);
         static const int R = std::getenv("DS4_FAT_PIECE") ? std::max(64, std::atoi(std::getenv("DS4_FAT_PIECE"))) : 1024;
-        // (gate, up and down's W' side by side; the rows rotated in, FP16; gate's and up's F32 outputs)
-        const double mb = ((double) 3 * FF * D * 2 + (double) R * D * 2 + (double) R * 2 * FF * 4) / 1e6;
+        // (gate, up and down's W' side by side; the rows rotated in, FP16 - D wide for gate / up, FF for down; gate's
+        //  and up's F32 outputs)
+        const int XW = std::max(D, FF);
+        const double mb = ((double) 3 * FF * D * 2 + (double) R * XW * 2 + (double) R * 2 * FF * 4) / 1e6;
         if (cudaSetDevice(d.id) != cudaSuccess || cudaMalloc(&c.fat_w, (size_t) 3 * FF * D * 2) != cudaSuccess ||
-            cudaMalloc(&c.fat_x, (size_t) R * D * 2) != cudaSuccess ||
+            cudaMalloc(&c.fat_x, (size_t) R * XW * 2) != cudaSuccess ||
             cudaMalloc(&c.fat_gu, (size_t) R * 2 * FF * 4) != cudaSuccess) {
             cudaGetLastError();
             fat_free(c);   // (Kestrel: the pieces that were made, not kept for a path that stays off)

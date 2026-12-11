@@ -1837,11 +1837,12 @@ static int glm_pack_generate(const Options& o) {
               : from_snapshot ? model.ckpt_save_snapshot(slot, e)
                               : model.ckpt_save(slot, e))) {
             std::fprintf(stderr, "glm checkpoints: not kept at %zu (%s)\n", p, e.c_str());
-            return;
+            return false;
         }
         ckpts[c].tokens.assign(prompt.begin(), prompt.begin() + (long) p);
         ckpts[c].img = img_hash(p);   // (the same rule the snapshot follows: the state is only good for these pictures
         ckpts[c].used = ++ckpt_clock;  //  at these places - for a prefix without them, kNoImages, as the default)
+        return true;
     };
     // A route that found a non-finite score (or an expert id out of range) means a NaN or an infinity in the state the
     // request ran on: its conversation must not be served again.  The kept snapshot and every slot this prompt
@@ -2333,18 +2334,23 @@ static int glm_pack_generate(const Options& o) {
         // the prompt's snapshot (the prompt but its last token or its generation prompt) into a checkpoint first -
         // short prompts too: the same prompt again (a retry, a regenerated answer) took the snapshot back at once
         // before (0.03 s), and found nothing to take back once the snapshot had moved on past the answer (1 s)
-        if (!pics && ckpt_max > 0 && !snap_tokens.empty() && snap_tokens.size() < prompt.size() &&
+        // No checkpoint to hold it (MAYA_GLM_CKPTS=0, or its save failed): the snapshot stays the prompt's
+        if (!pics && !snap_tokens.empty() && snap_tokens.size() < prompt.size() &&
             std::equal(snap_tokens.begin(), snap_tokens.end(), prompt.begin())) {
             bool have = false;
             for (const auto& c : ckpts) have = have || c.tokens == snap_tokens;
-            if (!have) ckpt_keep(prompt, snap_tokens.size(), true);
+            if (!have && !(ckpt_max > 0 && ckpt_keep(prompt, snap_tokens.size(), true))) return;
         }
         // a prompt with pictures has no checkpoints (text only): its state goes to a slot instead, which keeps the
         // pictures' fingerprint (a coding agent's screenshot rode along in every turn, and every turn read the last
         // answer again: 19.9K tokens, 27 s).  No slot (off, or a prompt under MAYA_GLM_SLOT_MIN): the snapshot stays.
+        // The slot is anchored, as a paused request's is: the next turn's slot_put would otherwise drop it as an
+        // earlier state of the answer's snapshot before slot_take could take it back (slot_take clears the anchor)
         if (pics) {
             if (!snap_in_slot) slot_put(" (the prompt's state, before its answer)");
             if (!snap_in_slot) return;
+            for (auto& sl : slots)
+                if (sl.tokens == snap_tokens && sl.img == snap_img_hash) sl.anchor = true;
         }
         if (!model.snapshot_save()) return;
         snap_tokens.assign(prompt.begin(), prompt.end());
