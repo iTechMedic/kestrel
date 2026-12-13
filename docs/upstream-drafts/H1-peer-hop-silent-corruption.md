@@ -41,6 +41,14 @@ The `df0`/`df1`/`df1r` batch with the interposer counts is recorded in
 It reproduces on the **pristine** tree (`ae5eb3c5` = upstream v1.2.12), so it is not a downstream
 modification. Character counts, timing and the peer-call profile are in the artefacts.
 
+## Confirmed without instrumentation (2026-12-12)
+
+The interposer was the obvious candidate for "you are looking at your own probe". It is not one: the reproducer run
+without `LD_PRELOAD` (`MAYA_GLM_P2P=1`, same binary, same six prompts, `tools/hardware-validation/khv-h1noshim.sh`)
+gives incoherent generations in **12 of 16** answers, with hashes identical to the shimmed arm in **16 of 16**, and a
+second uninstrumented start differing from the first in 15 of 16. The garbage shapes are the same as those below. So
+the report stands on the transport, not on the probe.
+
 ## What the corruption is not
 
 * not a sizing error — slot index is `sl = W.bank * kPipeMax + t` with `bank ^= 1` per window,

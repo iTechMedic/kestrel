@@ -10,6 +10,37 @@ Three read-only subagents covered P2P/split transport, numerics/reproducibility,
 their load-bearing claims were re-checked against the source, and the two that did not hold are
 corrected in §5.4 and §4 (H1 path) with the evidence that replaces them.
 
+## 0. Integrated 2026-12-12/13 (what actually went in)
+
+The plan below is the investigation that preceded it; this is the state after the integration.
+
+* Branch `integrate/upstream-7feea0ab` from the checkpoint `28439ce7`; `upstream/main` `7feea0ab` merged with
+  `git merge --no-ff`-equivalent staging, five `maya.py` collisions resolved as recommended in §5.2, Maya→Kestrel
+  naming kept as the merged tree had it. No push.
+* **Exactness pins** written by the HIP GLM setup and owned by it (`maya.py:6304-6310`, `6427-6440`):
+  `MAYA_GLM_HIP_SPLIT_HELPER=0`, `MAYA_GLM_PF_OUT_FP16=0`, `MAYA_GLM_PF_X_QUANT=0`,
+  `MAYA_GLM_PREFILL_F16_MOE=0`, plus `MAYA_GLM_RDNA_GEMM=0` only where every card in the config has
+  hipBLASLt tuning tables of its own (elsewhere the built-in WMMA GEMMs are the only GEMM stock ROCm runs for
+  that architecture, and pinning there would break a working configuration instead of protecting one).
+  `--env` at a setup re-enables any of them; both AMD docs and `docs/SETTINGS.md` carry the rows.
+* **Peer-path defects the merge brought in, fixed locally** (review §, Part 3 of the merge review):
+  D1 `mtp_head_split` latched a half-built transport after any partial init failure
+  (`src/core/glm_window.cu:2194-2237`, new `hd_broken_` at `include/maya/core/glm_model.hpp:401-402`), the same
+  function's abandoned-helper-pass ordering (`src/core/glm_window.cu:2256-2264`), D2 the skipped join on the
+  caller's early return (`src/core/glm_fast_path.cu:8662-8668`), D3 the mailbox publish fencing the payload
+  *before* the barrier (`src/kernels/cuda/glm_fast.cu:5232-5242`, now the order `glm_hip_mailbox.cu:205-207`
+  already used), D4 head-split resources never released (`src/core/glm_model.cu:721-734`). All four are
+  upstream-reportable; none was validated on hardware (see §12 open items).
+* **Installer defects from the merge review fixed with tests**: the helper layout's `--tp 1` / `--threads on`
+  can no longer be reverted by `keep_args` (`maya.py:10509-10514`), and a GGUF's kept `--tp` is clamped to the
+  GPUs chosen now (`maya.py:10485-10489`).
+* **Tests**: `tools.test_r9700_strix_regressions` grew from 10 to 13 (helper layout over a kept `--tp`, GGUF
+  width clamp, the HIP config pins including the stale-pin-on-card-change case);
+  `serve.test_telemetry.AmdNames` expectation updated to upstream's new gfx-target naming fallback.
+* **Methodology**: `tools/hardware-validation/khv-parity.py` gained a `gate` mode - two arms may only be compared
+  when the engine's own plan lines agree (`vram_slots`, RAM-tier slots, the environment it was handed). See
+  `docs/upstream-drafts/H4-start-to-start-greedy-divergence.md` for what it found on the archived logs.
+
 ## 1. Recorded state
 
 ### 1.1 Refs

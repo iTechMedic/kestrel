@@ -47,7 +47,7 @@ run() {                                      # $1 = mode (capture|check), $2 = t
   local cfg="$G/cfg-$tag.json"
   python3 - "$CFG" "$cfg" "$@" <<'PY'
 import json, sys
-src, dst, *envs = sys.argv[3:]
+src, dst, envs = sys.argv[1], sys.argv[2], sys.argv[3:]
 cfg = json.load(open(src))
 env = dict(cfg.get("env") or {})
 for e in envs:
@@ -73,19 +73,35 @@ echo; echo "=== the same binary checking its own capture, $CHECKS starts ==="
 worst=0
 for i in $(seq 1 "$CHECKS"); do run check "self$i" || worst=1; done
 
-echo; echo "=== the same checks with MAYA_GLM_VRAM_GB pinned from the first start ==="
-PINNED=$(python3 - "$G/cfg-base.log" <<'PY'
+echo; echo "=== the same binary with MAYA_GLM_VRAM_GB pinned (PIN=<GiB>): does the layout stop moving? ==="
+# (a check can only follow a capture taken the same way: the pinned starts are compared against a capture
+#  taken with the pin, never against the unpinned one, whose placement was already free to move)
+PIN_GB=${PIN:-}
+if [ -z "$PIN_GB" ]; then
+  PIN_GB=$(python3 - "$G/cfg-base.log" <<'PY'
 import re, pathlib, sys
-m = re.search(r"(?:VRAM|CUDA0)[^\n]{0,40}?total[= ](\d+)", pathlib.Path(sys.argv[1]).read_text(errors="replace"))
-print(m.group(1) if m else "")
+txt = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+m = re.search(r"(?:VRAM|CUDA0)[^\n]{0,40}?total[= ](\d+)", txt)
+if m:                                    # MiB as the engine prints them
+    print(max(1, int(m.group(1)) // 1024 // 1024) if int(m.group(1)) > 4096 else m.group(1))
+else:
+    print("")
 PY
 )
-if [ -n "$PINNED" ]; then
-  pin=$(( PINNED / 1024 / 1024 / 1024 ))
-  for i in 1 2 3; do run check "pin$i" "MAYA_GLM_VRAM_GB=$pin" || worst=1; done
-  echo "    pinned to ${pin} GiB: if these still differ, load-time slot count is NOT the mechanism"
+fi
+if [ -n "$PIN_GB" ]; then
+  run capture pinbase "MAYA_GLM_VRAM_GB=$PIN_GB" || true
+  pinworst=0
+  for i in 1 2 3; do run check "pin$i" "MAYA_GLM_VRAM_GB=$PIN_GB" || pinworst=1; done
+  if [ "$pinworst" = 0 ]; then
+    echo "    pinned to ${PIN_GB} GiB: every start matched its own capture - the load-time slot count is the"
+    echo "    mechanism, so a parity harness pins MAYA_GLM_VRAM_GB (and the ambient VRAM) to be deterministic"
+  else
+    echo "    pinned to ${PIN_GB} GiB and still differing: the slot count is NOT the whole mechanism"
+    worst=1
+  fi
 else
-  echo "    could not read a total size from the log; run this arm by hand with MAYA_GLM_VRAM_GB=<GiB>"
+  echo "    no total in the log; re-run with PIN=<GiB> to test the mechanism"
 fi
 
 echo

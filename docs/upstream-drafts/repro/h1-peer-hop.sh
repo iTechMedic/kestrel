@@ -93,7 +93,7 @@ import json, os, signal, subprocess, sys, time, urllib.request, hashlib
 cfg_path, tree, out, tag, maxnew, bad_below = sys.argv[1:7]
 cfg = json.load(open(cfg_path)); port = cfg["port"]
 log = open(cfg["log"], "w")
-p = subprocess.Popen([sys.executable, "-m", "serve.server", "--engine", "maya",
+p = subprocess.Popen([os.environ.get("KESTREL_PY") or sys.executable, "-m", "serve.server", "--engine", "maya",
                       "--config", cfg_path, "--port", str(port), "--api-key", cfg["api_key"]],
                      cwd=tree, env=dict(os.environ), stdout=log, stderr=subprocess.STDOUT,
                      start_new_session=True)

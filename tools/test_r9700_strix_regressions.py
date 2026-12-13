@@ -54,6 +54,41 @@ class R9700StrixRegressionTests(unittest.TestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
 
+    def _write_glm(self, gpus, env=()):
+        """write_config's HIP branch for a Flash pack, on the same fakes as _write_ds4 (a GLM-5.3 pack would need
+        llama.cpp's gguf-py, which a checkout without third_party/llama.cpp does not have)."""
+        a = SimpleNamespace(env=list(env), port=None, host=None, api_key=None, gguf_dir=None,
+                            vram_reserve_mib=None, parallel=None, gpus=None, no_vision=True, yes=True)
+        tables = self.root / "tools" / "hip"          # (ROOT is the temp tree: the measured hipBLASLt tables live there)
+        tables.mkdir(parents=True, exist_ok=True)
+        for name in ("gfx1201-glm-hipblaslt-100202.txt", "gfx1151-glm-hipblaslt-100500.txt"):
+            (tables / name).write_text("# fake solution rows\n", encoding="utf-8")
+        with patch.object(maya, "mem_gb", return_value=(128.0, 100.0)), \
+             patch.object(maya, "profile_fits", return_value=True), \
+             patch.object(maya.G53, "pack_is_glm_dsa", return_value=False):
+            return json.loads(maya.write_config(a, {"backend": "hip", "gpus": gpus}, {}, self.pack, "Maya-M",
+                                                32768, self.root / "models", None).read_text(encoding="utf-8"))
+
+    def test_hip_glm_config_pins_the_switches_upstream_turns_on_itself(self):
+        """U1: v1.2.14 turns the lead + integrated-helper layout, its F16 prompt wires, the F16 MoE prompt path and
+        (for a card with no tuning table of its own) the built-in RDNA WMMA GEMMs on by itself.  None of them measured
+        bit-equal to the plain path on gfx1151 + gfx1201, so a generated HIP config writes them off - and --env, which
+        the setup merges after its own, turns one back on."""
+        r9700 = {"index": 0, "arch": "gfx1201", "vendor": "amd", "name": "R9700", "vram_gb": 32}
+        apu = {"index": 1, "arch": "gfx1151", "vendor": "amd", "name": "8060S", "vram_gb": 96, "integrated": True}
+        for gpus in ([r9700], [r9700, apu]):
+            env = self._write_glm(gpus)["env"]
+            for key in ("MAYA_GLM_HIP_SPLIT_HELPER", "MAYA_GLM_PF_OUT_FP16", "MAYA_GLM_PF_X_QUANT",
+                        "MAYA_GLM_PREFILL_F16_MOE", "MAYA_GLM_RDNA_GEMM"):
+                self.assertEqual(env[key], "0", f"{key} written for {len(gpus)} GPU(s)")
+        opt = self._write_glm([r9700], env=["MAYA_GLM_HIP_SPLIT_HELPER=1"])["env"]
+        self.assertEqual(opt["MAYA_GLM_HIP_SPLIT_HELPER"], "1")   # (the opt-in beats the pin)
+        # ... and a card with no tuning table of its own (the config before, written for the R9700, is on disk here):
+        # the setup's own pin goes with the card it was written for, so the WMMA GEMMs stay the engine's choice there
+        # (stock rocBLAS runs nothing else for that architecture, and a kept 0 would leave the engine with no GEMM)
+        env = self._write_glm([{"index": 0, "arch": "gfx1030", "vendor": "amd", "name": "RX 6800", "vram_gb": 16}])["env"]
+        self.assertNotIn("MAYA_GLM_RDNA_GEMM", env)
+
     def _write_ds4(self, gpus, ram_gb=128.0, amd_limit_gb=None, quant="exl3-2.25", a=None):
         pc = {"backend": "hip", "gpus": gpus}
         with patch.object(maya, "mem_gb", return_value=(ram_gb, ram_gb * 0.8)), \
@@ -203,6 +238,48 @@ class R9700StrixRegressionTests(unittest.TestCase):
         for k in env:
             self.assertNotIn("DS4_HELPER", k)
             self.assertNotIn("DS4_WARM_CAP_GB", k)
+
+    def test_helper_layout_overrides_a_kept_tp_and_threads(self):
+        """M1: keep_args keeps the config before's --tp / --threads for the same GPUs; on the lead + APU-helper
+        layout that takes the helper's memory back for a tensor-parallel pair and loses the chunked prompt path."""
+        r9700 = {"index": 0, "arch": "gfx1201", "vendor": "amd", "name": "R9700", "vram_gb": 32}
+        apu = {"index": 1, "arch": "gfx1151", "vendor": "amd", "name": "8060S", "vram_gb": 0.5, "integrated": True}
+        pc = {"backend": "hip", "gpus": [r9700, apu]}
+        first = self._write_ds4([r9700, apu], ram_gb=128.0, amd_limit_gb=112.0)
+        self.assertEqual(first["args"][first["args"].index("--tp") + 1], "1")
+
+        # an operator's edit on disk, or the same layout written before the helper rule existed
+        cfg_path = maya.ds4_config_path(pc, "exl3-2.25")
+        disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+        disk["args"][disk["args"].index("--tp") + 1] = "2"
+        disk["args"][disk["args"].index("--threads") + 1] = "off"
+        cfg_path.write_text(json.dumps(disk), encoding="utf-8")
+
+        again = self._write_ds4([r9700, apu], ram_gb=128.0, amd_limit_gb=112.0)
+        self.assertEqual(again["args"][again["args"].index("--tp") + 1], "1")
+        self.assertEqual(again["args"][again["args"].index("--threads") + 1], "on")
+
+    def test_gguf_keeps_a_wider_tp_only_within_the_gpus_chosen_now(self):
+        """M2: MAYA_DS4_TP_GGUF_UNEVEN lets a GGUF keep the config before's wider --tp for the same GPUs - but a
+        width left from a bigger PC forms no group on the cards chosen now, and must be clamped to them."""
+        a = {"index": 0, "arch": "gfx1201", "vendor": "amd", "name": "R9700 #0", "vram_gb": 32}
+        b = {"index": 1, "arch": "gfx1201", "vendor": "amd", "name": "R9700 #1", "vram_gb": 32}
+        pc = {"backend": "hip", "gpus": [a, b]}
+        self._write_ds4([a, b], ram_gb=128.0, amd_limit_gb=112.0, quant="gguf-iq2_xxs")
+        cfg_path = maya.ds4_config_path(pc, "gguf-iq2_xxs")
+        disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+        disk.setdefault("env", {})["MAYA_DS4_TP_GGUF_UNEVEN"] = "1"
+        disk["args"][disk["args"].index("--tp") + 1] = "4"   # (four cards before, two now)
+        cfg_path.write_text(json.dumps(disk), encoding="utf-8")
+        clamped = self._write_ds4([a, b], ram_gb=128.0, amd_limit_gb=112.0, quant="gguf-iq2_xxs")
+        self.assertEqual(clamped["args"][clamped["args"].index("--tp") + 1], "2")
+
+        # the width that actually runs beside these two cards stays as the config before had it
+        disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+        disk["args"][disk["args"].index("--tp") + 1] = "2"
+        cfg_path.write_text(json.dumps(disk), encoding="utf-8")
+        kept = self._write_ds4([a, b], ram_gb=128.0, amd_limit_gb=112.0, quant="gguf-iq2_xxs")
+        self.assertEqual(kept["args"][kept["args"].index("--tp") + 1], "2")
 
     def test_amd_gpu_limit_gib_prefers_apu_node_over_discrete_egpu(self):
         """Sysfs APU detection must return the APU's VRAM+GTT cap rather than a discrete card's larger cap."""

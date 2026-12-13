@@ -123,6 +123,23 @@ with each slot and compare it on arrival in debug builds.
   decision names, plus a missing self-test that would have caught it. Report upstream with this file
   as the reproducer.
 
+## Confirmed without the interposer (2026-12-12)
+
+The one objection left against everything above was that the `LD_PRELOAD` interposer that made the corruption
+visible could be what caused it. It is not. `tools/hardware-validation/khv-h1noshim.sh` runs the same six prompts on
+the same binary with `MAYA_GLM_P2P=1` and **no shim at all**:
+
+| arm | shim | starts | incoherent answers | answer hashes |
+| --- | --- | --- | --- | --- |
+| `noshim1` | none | 1 | 12 of 16 | `0-8,12,14,15` coherent |
+| `noshim2` | none | 2 | 16 of 16 | differs from `noshim1` on 15 of 16 |
+| `shim` | `khv-peer-path-shim.so` | 1 | 12 of 16 | **identical to `noshim1` on 16 of 16** |
+
+The garbage is the same either way (`]]]]]]]]`, `------`, `01032da0aa7a`: the same signatures recorded in the first
+night's run, `run-df1r` and `run-dfq2`), it is reproducible start to start without any instrumentation, and removing
+the shim changes nothing but the log line. The peer hop corrupts greedy generation on its own; the shim only reads
+the pointer that is already wrong.
+
 ## It is not an MTP interaction, and the baseline has it too
 
 The first batch left `MAYA_GLM_MTP_DECODE=1` next to `--dflash`. Re-run with the configuration

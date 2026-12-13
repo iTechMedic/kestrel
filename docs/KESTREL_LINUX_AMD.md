@@ -196,6 +196,23 @@ cd ~/kestrel && ./kestrel.sh --config ~/kestrel-configs/kestrel-ds4.json
 A setup run again then leaves your copy alone. A config can carry its own port and address (`"port": 8000`,
 `"host": "0.0.0.0"` with an `"api_key"`), or give them on the command line (`--port`, `--host`, `--api-key`).
 
+### What the setup turns off on purpose
+
+v1.2.14 turned several AMD prompt-path optimizations on by themselves. None of them has been measured bit-for-bit
+the plain path on this PC's cards (`gfx1151` + `gfx1201`), and greedy decode turns a last-ULP different sum order
+into a different answer, so a setup here writes them off and each is an opt-in instead:
+
+| | what it changes | turn it on with |
+| --- | --- | --- |
+| `MAYA_GLM_HIP_SPLIT_HELPER` | picks the discrete card as lead with the 8060S as its expert helper, instead of splitting the layers | `--env MAYA_GLM_HIP_SPLIT_HELPER=1` |
+| `MAYA_GLM_PF_OUT_FP16` | that helper's prompt answers cross to the lead as F16 instead of FP32 | `--env MAYA_GLM_PF_OUT_FP16=1` |
+| `MAYA_GLM_PF_X_QUANT` | its activation rows cross pre-quantized (q8_1) instead of in FP32 | `--env MAYA_GLM_PF_X_QUANT=1` |
+| `MAYA_GLM_PREFILL_F16_MOE` | a prompt's IQ2 / IQ3 experts through the F16 RDNA kernels | `--env MAYA_GLM_PREFILL_F16_MOE=1` |
+| `MAYA_GLM_RDNA_GEMM` | the GLM projections through the built-in WMMA GEMMs instead of hipBLAS / hipBLASLt; left alone for a card with no tuning tables of its own, where it is the only GEMM stock ROCm runs there | `--env MAYA_GLM_RDNA_GEMM=1` |
+
+These are the setup's own keys: the setup after a turn writes them off again for the GPUs chosen now, rather than
+carrying one card's answer over to another. `kestrel.sh --report` shows what a config actually runs with.
+
 ## 6. Check it
 
 - **A quick test:** `./kestrel.sh --bench` (a few short prompts; decode and prompt speed). Add

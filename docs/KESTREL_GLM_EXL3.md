@@ -75,6 +75,12 @@ The setup writes most of it by itself for a GLM config on this layout:
 - `MAYA_GLM_PARALLEL_LOAD=0`, `MAYA_GLM_RESERVE_MB=1024` with `MAYA_VRAM_RESERVE_SETUP_MB=1024`,
   `MAYA_GLM_RAM_HEADROOM_GB=16`, and `MAYA_HIPBLASLT_TUNING` on the shipped tables for both cards;
 - `MAYA_GLM_PREFILL_SUB=4096` and `MAYA_GLM_PREFILL_MB=6144` (an EXL3 quant on an APU system with 96 GB or more);
+- the switches v1.2.14 turns on by itself on these cards, written off: `MAYA_GLM_HIP_SPLIT_HELPER=0` (it would pick
+  the lead + 8060S-helper layout on its own), `MAYA_GLM_PF_OUT_FP16=0` and `MAYA_GLM_PF_X_QUANT=0` (that layout's
+  prompt wires, F16 answers and pre-quantized activation rows), `MAYA_GLM_PREFILL_F16_MOE=0` and, since both cards
+  have tuning tables of their own, `MAYA_GLM_RDNA_GEMM=0`. None of them measured bit-for-bit the plain path on
+  gfx1151 + gfx1201, and greedy decode turns a last-ULP sum order into a different answer - so each is an opt-in
+  (`--env MAYA_GLM_HIP_SPLIT_HELPER=1` at a setup; its rows: [SETTINGS.md](SETTINGS.md));
 - `MAYA_GLM_SLOT_KEEP=1`: conversations are kept on disk between starts (`MAYA_GLM_SLOT_GB` and
   `MAYA_GLM_SLOT_DAYS` fit its budget);
 - both GPUs in `"gpu"`, the faster card first; keep it that way when you edit the list by hand - with the 8060S

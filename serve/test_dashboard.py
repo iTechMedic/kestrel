@@ -595,6 +595,22 @@ class GpuMap(unittest.TestCase):
         eng.vram = []
         self.assertIsNone(svc.metrics()["gpu_map"])             # (an engine without VRAM lines: no card)
 
+    def test_apu_shared_memory_totals_add_up_without_blaming_other_programs(self):
+        # Sun's Gorgon Halo APU: engine's VRAM line may report the 512 MiB carve-out while its expert pool lives in
+        # GTT (106.4 GiB) and telemetry counts VRAM + GTT (109.6 / 176.5 GiB). The bar's parts + free must equal total,
+        # and the GTT overhead above the pool goes to "rest", not "other".
+        pool = 114274105344
+        r = self.gm.parse(f"VRAM dev=1 pci=0000:49:00.0 total={512 << 20} free={256 << 20} "
+                          f"weights=0 kv=0 kv_ram=0 act=0 drafter=0 window=0 pool={pool}")
+        card = {"index": 0, "pci": "0000:49:00", "name": "AMD Radeon 8065S",
+                "used": (256 << 20) + (109 << 30), "total": (512 << 20) + (176 << 30), "procs": None}
+        (g,) = self.gm.view([r], [card], engine_pid=100)
+        self.assertEqual(g["total"], card["total"])
+        self.assertEqual(g["parts"]["pool"], pool)
+        self.assertEqual(g["parts"]["other"], 0)
+        self.assertEqual(g["parts"]["rest"], card["used"] - pool)
+        self.assertEqual(sum(g["parts"].values()) + g["free"], g["total"])
+
     def test_later_lines_follow_a_picture(self):
         """maya-ds4 prints its VRAM lines again when a picture's room is lent to its vision tower and when it is given
         back: the map of that GPU follows them, the others stay."""
@@ -838,6 +854,41 @@ console.log(JSON.stringify({
         self.assertIn("are free: a restart gives the pools about 400 more experts.", got["both"])
         self.assertIn("GB of GPU 1 sit idle", got["both"])
         self.assertTrue(got["plain"].endswith("GB of GPU 0 are free: a restart gives the pools about 400 more experts."))
+
+    def test_amd_tb_apu_labels_and_names(self):
+        # "What fills the GPUs" on AMD/Thunderbolt/APU vs NVIDIA: TB link format, built-in APU, HIP vs CUDA rest label,
+        # and AMD card names never stripped to an empty string
+        got = self.node("""
+const {gpuLinkLabel, gpuRestLabel, gpuName} = await import(web + "/monitor.js");
+console.log(JSON.stringify({
+  links: {
+    tb5: gpuLinkLabel({pcie_tb: true, pcie_tb_gen: 5, pcie_gen_max: 4, pcie_width: 4}),
+    tbUnknown: gpuLinkLabel({pcie_tb: true, pcie_tb_gen: null, pcie_gen_max: 4, pcie_width: 4}),
+    apu: gpuLinkLabel({integrated: true, pcie_gen: null}),
+    nv: gpuLinkLabel({pcie_gen_max: 4, pcie_width: 16, pcie_rx_mb: 2048}),
+    amdDiscrete: gpuLinkLabel({pcie_gen_max: 4, pcie_width: 16}),
+  },
+  rest: {
+    hip: gpuRestLabel({hardware_static: {gpu_backend: "hip"}}),
+    cuda: gpuRestLabel({hardware_static: {gpu_backend: "cuda"}}),
+    intel: gpuRestLabel({hardware_static: {gpu_backend: "intel"}}),
+    amdName: gpuRestLabel({hardware_static: {gpu_name: "AMD Radeon RX 7900 XTX"}}),
+    fallback: gpuRestLabel({}),
+  },
+  names: ["AMD Radeon RX 7900 XTX", "AMD Radeon 8065S", "AMD Radeon", "NVIDIA GeForce RTX 3090"]
+    .map((name) => gpuName({name})),
+}));""")
+        self.assertEqual(got["links"]["tb5"], "Thunderbolt 5 · Gen4 x4")
+        self.assertEqual(got["links"]["tbUnknown"], "Thunderbolt · Gen4 x4")
+        self.assertEqual(got["links"]["apu"], "Built-in")
+        self.assertEqual(got["links"]["nv"], "PCIe Gen4 x16 · 2.0 GB/s")
+        self.assertEqual(got["links"]["amdDiscrete"], "PCIe Gen4 x16")
+        self.assertEqual(got["rest"]["hip"], "HIP and the rest")
+        self.assertEqual(got["rest"]["cuda"], "CUDA and the rest")
+        self.assertEqual(got["rest"]["intel"], "SYCL and the rest")
+        self.assertEqual(got["rest"]["amdName"], "HIP and the rest")
+        self.assertEqual(got["rest"]["fallback"], "CUDA and the rest")
+        self.assertEqual(got["names"], ["RX 7900 XTX", "Radeon 8065S", "Radeon", "RTX 3090"])
 
     def test_speculation_says_off_waiting_or_the_acceptance(self):
         # the Monitor's Speculation, three states: off (no drafter, or the request asked for none: "off" in the field and
@@ -1130,14 +1181,14 @@ console.log(JSON.stringify(out));""")
         js = (ROOT / "serve/web/models.js").read_text(encoding="utf-8")
         body = js[js.index("function lingFields"):js.index("\n}\n", js.index("function lingFields"))]
         flags = set(re.findall(r'flag=(?:"([^"]+)"|\$\{"([^"]+) ")', body))
-        self.assertEqual({a or b for a, b in flags}, {"--drafting", "--kv", "--prefill-chunk", "--cpu-threads"})
+        self.assertEqual({a or b for a, b in flags}, {"--drafting", "--reserve-gb", "--kv", "--prefill-chunk", "--cpu-threads"})
         self.assertIn("contextRow(", body)                                  # (--max-context)
         self.assertIn("gpus,", body)                                        # (the GPUs row: the layers split over them)
         for word in ("--parallel", "Answers at once", "Images", "--vision", "Tensor", "--tp", "Windows", "AMD", "Mac"):
             self.assertNotIn(word, body)
         # (the server's keys for it are the page's; the other models' fields as they were)
         from serve import models as M
-        sent = {"context", "draft", "gpus", "kv", "prefill_chunk", "cpu_threads"}
+        sent = {"context", "draft", "gpus", "reserve_gb", "kv", "prefill_chunk", "cpu_threads"}
         self.assertTrue(sent <= set(M.LING_KEYS))
         self.assertIn('if (m.family === "ik2") return ik2Fields(m, d, ch);\n  if (m.family === "ling") return lingFields(', js)
 
@@ -1336,6 +1387,9 @@ console.log(JSON.stringify(out));""".replace("HEALTH", json.dumps(health)).repla
 const md = await import(web + "/models.js");
 const out = {be: [[], ["--serve", "--backend", "cuda"], ["--backend", "hip"], ["--backend", "sycl"], ["--backend"], undefined]
   .map((a) => md.qwen4moeBackend(a)),
+  beOf: [{family: "ik2", backend: "cuda"}, {family: "ik2", backend: "hip"}, {family: "ik2", backend: "intel"},
+         {family: "glm", backend: "metal"}, {family: "qwen4moe", command: {args: ["--backend", "sycl"]}}]
+    .map((x) => md.backendOf(x)),
   opts: [[["auto", "mtp", "none"], "auto"], [["none"], "auto"], [["none"], "none"], [["auto", "mtp", "none"], "mtp"]]
     .map(([d, now]) => md.qwen4moeDraftOptions({draft: d}, now).map((o) => o.id + ":" + o.label)),
   flag: ["auto", "mtp", "none"].map((d) => md.qwen4moeDraftFlag(d)), downloads: md.QWEN4MOE_DOWNLOADS};
@@ -1373,6 +1427,7 @@ out.defaults = md.QWEN4MOE_KV_BYTES;
 out.intel = tabs({...m, backend: "intel", choices: {draft: ["none"], images: false, kv: ["q8", "f16"]}}, m.settings);
 console.log(JSON.stringify(out));""", fields=True)
         self.assertEqual(got["be"], ["CPU", "CUDA", "HIP", "SYCL", "CPU", "CPU"])
+        self.assertEqual(got["beOf"], ["CUDA", "HIP", "Intel Arc (SYCL)", "Metal", "SYCL"])
         self.assertEqual(got["opts"], [["auto:Auto", "mtp:MTP", "none:Off"], ["auto:Auto", "none:Off"], ["none:Off"],
                                        ["auto:Auto", "mtp:MTP", "none:Off"]])
         self.assertEqual(got["flag"], ["auto", "mtp", "off"])
@@ -1431,9 +1486,9 @@ console.log(JSON.stringify(out));""", fields=True)
         self.assertIn('if (m.family === "ling") return lingFields(m, d, s, ch, gpus);\n'
                       '  if (m.family === "qwen4moe") return qwen4moeFields(m, d, s, ch, gpus);', js)
         self.assertIn('if (m.family === "ik2") return ik2Fields(m, d, ch);\n  if (m.family === "ling") return lingFields(', js)
-        # (its card: text only, and where it computes - the other models' CUDA / HIP as before)
+        # (its card: text only, and where it computes - CUDA / HIP / Intel Arc / Metal)
         self.assertIn('m.family === "ling" || m.family === "qwen4moe" ? "text only"', js)
-        self.assertIn('m.family === "qwen4moe" ? qwen4moeBackend(m.command && m.command.args) : m.backend === "hip" ? "HIP" : "CUDA"', js)
+        self.assertIn('m.backend === "intel" ? "Intel Arc (SYCL)" : m.backend === "metal" ? "Metal" : "CUDA"', js)
         self.assertEqual(js.count("[backendOf(m), size(m.size), setUpOn(m.written)]"), 2)
         # (its downloads: the catalog's family - maya_quants' - and its ids, qwen4-<key>, Qwen4's own to the page)
         self.assertIn(f'const qwen4moeRow = (c) => c.family === "{Q.QWEN4}";', js)
