@@ -94,22 +94,33 @@ static bool is_p2p_enabled() {
     return p2p_env;
 }
 
-static std::mutex p2p_mu;
-static float* p2p_slot_buf[16] = {};
-static size_t p2p_slot_bytes[16] = {};
+// P2P slot buffers indexed [src_dev][dst_dev]: allocated on src_dev, written on src_dev's stream,
+// and read by dst_dev via cudaMemcpyPeerAsync on dst_dev's stream.
+// Lifetime invariant: safety relies on (1) free_p2p_buf() being called only from win_free() after
+// win_crew_stop() has joined all worker threads, (2) P2pSlotTable::free_owned() and acquire()'s
+// grow path proving both dst_dev and src_dev idle before freeing (quarantining on any error), and
+// (3) producer recording the chosen buffer into W.hop_tr[sl] before signaling W.ev_tok[sl] so the
+// consumer reads the exact same buffer (peer GPU slot or host pinned hop_h).
+static maya::core::P2pSlotTable p2p_slots;
+
+static const maya::core::P2pRuntimeOps& p2p_runtime_ops() {
+    static const maya::core::P2pRuntimeOps ops = {
+        /*get_device=*/[](int* dev) -> int { return static_cast<int>(cudaGetDevice(dev)); },
+        /*set_device=*/[](int dev) -> int { return static_cast<int>(cudaSetDevice(dev)); },
+        /*device_sync=*/[]() -> int { return static_cast<int>(cudaDeviceSynchronize()); },
+        /*malloc_dev=*/[](void** ptr, size_t bytes) -> int { return static_cast<int>(cudaMalloc(ptr, bytes)); },
+        /*free_dev=*/[](void* ptr) -> int { return static_cast<int>(cudaFree(ptr)); },
+        /*clear_last_error=*/[]() { (void) cudaGetLastError(); },
+        /*log_error=*/[](const char* op, int src, int dst, int code) {
+            std::fprintf(stderr, "glm_window: p2p %s failed (src=%d dst=%d): %s\n", op, src, dst,
+                         cudaGetErrorString(static_cast<cudaError_t>(code)));
+        },
+    };
+    return ops;
+}
 
 static void free_p2p_buf(int dev) {
-    if (dev < 0 || dev >= 16) return;
-    std::lock_guard<std::mutex> lk(p2p_mu);
-    if (p2p_slot_buf[dev] != nullptr) {
-        int cur = 0;
-        cudaGetDevice(&cur);
-        cudaSetDevice(dev);
-        cudaFree(p2p_slot_buf[dev]);
-        p2p_slot_buf[dev] = nullptr;
-        p2p_slot_bytes[dev] = 0;
-        cudaSetDevice(cur);
-    }
+    (void) p2p_slots.free_owned(dev, p2p_runtime_ops());
 }
 
 static bool enable_peer_cached(int dst_dev, int src_dev) {
@@ -126,12 +137,16 @@ static bool enable_peer_cached(int dst_dev, int src_dev) {
     bool ok = false;
     if (cudaDeviceCanAccessPeer(&can_peer, dst_dev, src_dev) == cudaSuccess && can_peer != 0) {
         int cur_dev = 0;
-        cudaGetDevice(&cur_dev);
-        cudaSetDevice(dst_dev);
-        const cudaError_t pe = cudaDeviceEnablePeerAccess(src_dev, 0);
-        if (pe != cudaSuccess) (void) cudaGetLastError();
-        ok = (pe == cudaSuccess || pe == cudaErrorPeerAccessAlreadyEnabled);
-        cudaSetDevice(cur_dev);
+        const bool have_cur = cudaGetDevice(&cur_dev) == cudaSuccess;
+        if (!have_cur) (void) cudaGetLastError();
+        if (cudaSetDevice(dst_dev) == cudaSuccess) {
+            const cudaError_t pe = cudaDeviceEnablePeerAccess(src_dev, 0);
+            if (pe != cudaSuccess) (void) cudaGetLastError();
+            ok = (pe == cudaSuccess || pe == cudaErrorPeerAccessAlreadyEnabled);
+        } else {
+            (void) cudaGetLastError();
+        }
+        if (have_cur && cudaSetDevice(cur_dev) != cudaSuccess) (void) cudaGetLastError();
     } else {
         (void) cudaGetLastError();
     }
@@ -1707,45 +1722,37 @@ bool Glm5Model::win_pipe_part(int k, int t, std::string& err) {
     const int64_t p = fast_->win.p0 + t;
     const int sl = W.bank * kPipeMax + t;   // this window's slot of token t
     const size_t needed_p2p_bytes = (size_t) kPipeSlots * hcE * sizeof(float);
-    auto get_p2p_buf = [&](int src_dev, int dst_dev) -> float* {
-        if (!enable_peer_cached(dst_dev, src_dev)) return nullptr;
-        std::lock_guard<std::mutex> lk(p2p_mu);
-        if (p2p_slot_buf[src_dev] != nullptr && p2p_slot_bytes[src_dev] < needed_p2p_bytes) {
-            int cur = 0;
-            cudaGetDevice(&cur);
-            cudaSetDevice(src_dev);
-            cudaFree(p2p_slot_buf[src_dev]);
-            p2p_slot_buf[src_dev] = nullptr;
-            p2p_slot_bytes[src_dev] = 0;
-            cudaSetDevice(cur);
-        }
-        if (p2p_slot_buf[src_dev] == nullptr) {
-            int cur = 0;
-            cudaGetDevice(&cur);
-            cudaSetDevice(src_dev);
-            if (cudaMalloc((void**) &p2p_slot_buf[src_dev], needed_p2p_bytes) == cudaSuccess) {
-                p2p_slot_bytes[src_dev] = needed_p2p_bytes;
-            } else {
-                (void) cudaGetLastError();
-                p2p_slot_buf[src_dev] = nullptr;
-                p2p_slot_bytes[src_dev] = 0;
-            }
-            cudaSetDevice(cur);
-        }
-        return p2p_slot_buf[src_dev];
+    auto check_rt = [&](cudaError_t rc, const char* what) -> bool {
+        if (rc == cudaSuccess) return true;
+        (void) cudaGetLastError();
+        err = std::string("glm window: ") + what + " failed: " + cudaGetErrorString(rc);
+        return false;
     };
-    cudaSetDevice(m->dev_);
+    if (!check_rt(cudaSetDevice(m->dev_), "cudaSetDevice")) return false;
     if (prev == nullptr) {
-        cudaMemcpyAsync(W.emb + (size_t) sl * E, W.emb_h + (size_t) sl * E, (size_t) E * sizeof(float),
-                        cudaMemcpyHostToDevice, F->cs);
+        if (!check_rt(cudaMemcpyAsync(W.emb + (size_t) sl * E, W.emb_h + (size_t) sl * E, (size_t) E * sizeof(float),
+                                      cudaMemcpyHostToDevice, F->cs),
+                      "embedding H2D copy")) {
+            return false;
+        }
         gf::embed_streams(W.emb + (size_t) sl * E, m->state_, E, F->cs);
     } else {
-        cudaStreamWaitEvent(F->cs, prev->fast_->win.ev_tok[sl], 0);
-        if (float* pbuf = get_p2p_buf(prev->dev_, m->dev_)) {
-            cudaMemcpyPeerAsync(m->state_, m->dev_, pbuf + (size_t) sl * hcE, prev->dev_, hcE * sizeof(float), F->cs);
+        if (!check_rt(cudaStreamWaitEvent(F->cs, prev->fast_->win.ev_tok[sl], 0), "hop event wait")) return false;
+        // Consume the exact transport decision published by the producer for this slot (ordered by
+        // worker done release/acquire or serial execution before this stage runs).
+        const maya::core::PipeSlotTransport tr = prev->fast_->win.hop_tr[sl];
+        if (tr.p2p_buf != nullptr) {
+            if (!check_rt(cudaMemcpyPeerAsync(m->state_, m->dev_, tr.p2p_buf + (size_t) sl * hcE, tr.src_dev,
+                                              hcE * sizeof(float), F->cs),
+                          "peer hop copy")) {
+                return false;
+            }
         } else {
-            cudaMemcpyAsync(m->state_, prev->fast_->win.hop_h + (size_t) sl * hcE, hcE * sizeof(float),
-                            cudaMemcpyHostToDevice, F->cs);
+            if (!check_rt(cudaMemcpyAsync(m->state_, prev->fast_->win.hop_h + (size_t) sl * hcE, hcE * sizeof(float),
+                                          cudaMemcpyHostToDevice, F->cs),
+                          "host hop H2D copy")) {
+                return false;
+            }
         }
     }
     // (the window's serial into the device's word, ahead of its provisional routes - gf::ProvLog)
@@ -1761,12 +1768,30 @@ bool Glm5Model::win_pipe_part(int k, int t, std::string& err) {
     }
     if (m->split_next_) {
         gf::set_skip(nullptr);
-        if (float* pbuf = get_p2p_buf(m->dev_, m->split_next_->dev_)) {
-            cudaMemcpyAsync(pbuf + (size_t) sl * hcE, m->state_, hcE * sizeof(float), cudaMemcpyDeviceToDevice, F->cs);
-        } else {
-            cudaMemcpyAsync(W.hop_h + (size_t) sl * hcE, m->state_, hcE * sizeof(float), cudaMemcpyDeviceToHost, F->cs);
+        float* pbuf = nullptr;
+        if (enable_peer_cached(m->split_next_->dev_, m->dev_)) {
+            pbuf = p2p_slots.acquire(m->dev_, m->split_next_->dev_, needed_p2p_bytes, p2p_runtime_ops());
         }
-        cudaEventRecord(W.ev_tok[sl], F->cs);
+        // Publish the chosen buffer for slot sl before recording ev_tok[sl] and releasing worker done.
+        W.hop_tr[sl] = {pbuf, pbuf != nullptr ? m->dev_ : -1};
+        if (pbuf != nullptr) {
+            if (!check_rt(cudaMemcpyAsync(pbuf + (size_t) sl * hcE, m->state_, hcE * sizeof(float),
+                                          cudaMemcpyDeviceToDevice, F->cs),
+                          "peer hop D2D copy")) {
+                W.hop_tr[sl] = {};
+                return false;
+            }
+        } else {
+            if (!check_rt(cudaMemcpyAsync(W.hop_h + (size_t) sl * hcE, m->state_, hcE * sizeof(float),
+                                          cudaMemcpyDeviceToHost, F->cs),
+                          "host hop D2H copy")) {
+                return false;
+            }
+        }
+        if (!check_rt(cudaEventRecord(W.ev_tok[sl], F->cs), "hop event record")) {
+            W.hop_tr[sl] = {};
+            return false;
+        }
         return true;
     }
     // the last part: this token's pick now - its head row, the output GEMV, the argmax (or row t's draw at the

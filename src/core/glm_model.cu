@@ -1037,13 +1037,16 @@ bool Glm5Model::forward(const std::vector<int32_t>& tokens, std::vector<float>& 
         if (!step(t, err)) return false;
     // the logits live on the LAST half's device (with a split, reading them from device 0 would
     // need peer access, which is closed on this driver)
+    struct DeviceGuard {
+        int dev;
+        ~DeviceGuard() { cudaSetDevice(dev); }
+    } dev_guard{dev_};
     Glm5Model* tail = this;
     while (tail->split_next_) tail = tail->split_next_.get();
     cudaSetDevice(tail->dev_);
     logits_out.resize((size_t) g_.n_vocab);
     GM_CHECK(cudaMemcpy(logits_out.data(), tail->sc_ + tail->sc_logits, (size_t) g_.n_vocab * sizeof(float),
                         cudaMemcpyDeviceToHost), err);
-    cudaSetDevice(dev_);
     return true;
 }
 
@@ -2372,6 +2375,10 @@ bool Glm5Model::step(int32_t token, std::string& err) {
     // hand the residual across the devices: one 64 KB host hop per boundary (peer access is closed on
     // this driver, and a single boundary copy per token does not need it)
     const size_t hop_floats = (size_t) g.hc * (size_t) g.n_embd;
+    struct DeviceGuard {
+        int dev;
+        ~DeviceGuard() { cudaSetDevice(dev); }
+    } dev_guard{dev_};
     Glm5Model* prev = this;
     for (Glm5Model* m = split_next_.get(); m != nullptr; m = m->split_next_.get()) {
         hop_.resize(hop_floats);
@@ -2382,7 +2389,6 @@ bool Glm5Model::step(int32_t token, std::string& err) {
         if (!m->step_layers(p, err)) return false;
         prev = m;
     }
-    cudaSetDevice(dev_);
     return true;
 }
 
@@ -2409,6 +2415,10 @@ bool Glm5Model::forward_pipeline(const std::vector<int32_t>& tokens, std::vector
     // for the whole previous B-half every token and the pipeline degraded to serial), so slot t&1
     // is not reused until device 1 has finished reading it (a cross-device event wait)
     hop_.resize(hop_floats * 2);
+    struct DeviceGuard {
+        int dev;
+        ~DeviceGuard() { cudaSetDevice(dev); }
+    } dev_guard{dev_};
     if (ev_h2d_[0] == nullptr) {
         cudaSetDevice(split_next_->dev_);
         for (int i = 0; i < 2; ++i)
@@ -2451,10 +2461,19 @@ bool Glm5Model::forward_pipeline(const std::vector<int32_t>& tokens, std::vector
         cudaEventRecord((cudaEvent_t) ev_h_pipe_, (cudaStream_t) stream_hop_);
         GM_CHECK(cudaEventSynchronize((cudaEvent_t) ev_h_pipe_), err);
         cudaSetDevice(split_next_->dev_);
-        GM_CHECK(cudaMemcpyAsync(split_next_->state_, hop_.data() + slot * hop_floats,
-                                 hop_floats * sizeof(float), cudaMemcpyHostToDevice, 0), err);
-        GM_CHECK(cudaEventRecord((cudaEvent_t) ev_h2d_[slot], 0), err);
-        if (!split_next_->step_layers(p_cur, err)) return false;
+        cudaError_t hop_err = cudaMemcpyAsync(split_next_->state_, hop_.data() + slot * hop_floats,
+                                              hop_floats * sizeof(float), cudaMemcpyHostToDevice, 0);
+        if (hop_err == cudaSuccess) {
+            hop_err = cudaEventRecord((cudaEvent_t) ev_h2d_[slot], 0);
+        }
+        if (hop_err != cudaSuccess) {
+            (void) cudaGetLastError();
+            err = std::string("glm5_model: pipeline hop to next device failed: ") + cudaGetErrorString(hop_err);
+            return false;
+        }
+        if (!split_next_->step_layers(p_cur, err)) {
+            return false;
+        }
         cudaSetDevice(dev_);
         p_cur = p_next;
     }

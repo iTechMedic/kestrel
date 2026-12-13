@@ -1360,9 +1360,9 @@ def apu_margin_gb(ram: float) -> float:
 
 def hip_reserve_mib(gpus) -> int:
     """The VRAM (MiB) an engine on these AMD GPUs leaves free on each: the desktop runs on them and allocates after
-    the engine has filled its expert pool - 3072, but 1024 on a Linux APU (its pool is sized from the RAM it shares;
-    Windows draws its desktop from the APU's carve-out too)."""
-    if any(hip_unified_memory(g) for g in gpus) and not WIN:
+    the engine has filled its expert pool - 3072, but 1024 on a Linux APU-only setup (its pool is sized from the RAM it
+    shares; mixed discrete + APU keeps 3072 unless overridden, and Windows draws its desktop from the carve-out too)."""
+    if gpus and all(hip_unified_memory(g) for g in gpus) and not WIN:
         return 1024
     return 3072
 
@@ -10263,8 +10263,9 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
     # Measured on an RTX 4000 Ada 20 GB, one GPU: --tp 1 --threads on reads a 2.7K-token prompt at
     # 205 tok/s against 103 with --tp 2, and a 63.8K one at 595 against 571 (decode 10.8 against 8.5).
     gpus = len(pc["gpus"])
-    args = ["--pack", str(pack), "--max-context", str(ctx), "--tp", str(min(2, gpus))]
-    if gpus <= 1 and "--threads" not in args[:-1]:
+    helper_layout = hip_helper_layout(pc)
+    args = ["--pack", str(pack), "--max-context", str(ctx), "--tp", "1" if helper_layout else str(min(2, gpus))]
+    if (gpus <= 1 or helper_layout) and "--threads" not in args[:-1]:
         args += ["--threads", "on"]
     # (--tp follows the GPUs chosen now: the config before's is kept only for the same GPUs - #436, two GPUs -> one
     #  kept --tp 2 and the engine failed later)
@@ -10325,7 +10326,75 @@ def write_config_ds4(a, pc: dict, meta: dict, pack: Path, ctx: int, models: Path
         else:
             say(f"  (this PC also has an NVIDIA card: with a CUDA build of maya-ds4 at {exe} (its build stopped above) "
                 "DeepSeek can run on both GPUs (`--mixed-gpus on`))")
-    env = {**(old.get("env") or {}), **parse_env(a.env)}
+    helper_env = {}
+    if helper_layout:
+        # Discrete lead GPU(s) (e.g. R9700 on OCuLink) + unified-memory APU helper (e.g. 8060S): exact-output
+        # helper defaults. Locate the APU by its visible index in pc["gpus"] (supports 3+ GPU topologies) and
+        # derive the engine-required MAYA_DS4_HELPER_GB + MAYA_DS4_WARM_CAP_GB budgets from actual APU/host RAM.
+        helper_idx = next(i for i, g in enumerate(pc["gpus"]) if hip_unified_memory(g))
+        apu_gpu = pc["gpus"][helper_idx]
+        apu_gb = hy4_apu_gib([apu_gpu])
+        ram_gb, _ = mem_gb()
+        if apu_gb <= 0:
+            vram_gb = float(apu_gpu.get("vram_gb") or 0)
+            if vram_gb > 0:
+                apu_gb = max(vram_gb - apu_margin_gb(max(ram_gb, vram_gb)), 0.0)
+        if apu_gb >= 1.0:
+            # Reserve host warm-cache headroom beside the APU pool; on unified-memory Linux both draw from RAM,
+            # so keep helper_gb + warm_cap_gb within the usable APU budget (and <= 1024 GB engine limit).
+            warm_gb = min(14, max(0, int(apu_gb // 8)))
+            helper_gb = min(1024, max(1, int(apu_gb) - warm_gb))
+            helper_env = {
+                "MAYA_DS4_HELPER": str(helper_idx),
+                "MAYA_DS4_HELPER_GB": str(helper_gb),
+                "MAYA_DS4_WARM_CAP_GB": str(warm_gb),
+                "MAYA_DS4_FLOW_HELPER": "1",
+                "MAYA_DS4_ROUTE_FUSE": "2",
+                "MAYA_DS4_DECODE_TRIM": "12",
+                "MAYA_DS4_LANE_SPIN_US": "200",
+                "DS4_RING_MB": "auto",
+                "DS4_STREAM_PRIO": "0",
+            }
+            if quant in DS4_EXL3:
+                helper_env["MAYA_DS4_HELPER_EXL3"] = "1"
+                helper_env["MAYA_DS4_AHEAD_EXL3"] = "1"
+                helper_env["EXL3_WMMA"] = "1"
+    old_env = dict(old.get("env") or {})
+    _helper_budget_bases = ("DS4_HELPER", "DS4_HELPER_GB", "DS4_WARM_CAP_GB")
+    _helper_all_bases = _helper_budget_bases + (
+        "DS4_HELPER_EXL3", "DS4_FLOW_HELPER", "DS4_HELPER_SHARED",
+        "DS4_HELPER_RECENT", "DS4_HELPER_RECENT_NEED", "DS4_HELPER_RECENT_WIN", "DS4_HELPER_RECENT_FILLS",
+    )
+
+    def _pop_bases(d: dict, bases: tuple[str, ...]) -> None:
+        targets = set(bases) | {f"MAYA_{b}" for b in bases}
+        for k in list(d):
+            if N.shown(str(k)) in targets:
+                d.pop(k, None)
+
+    if not helper_env:
+        # Migrating off a helper layout (or APU budget < 1 GiB): strip all helper keys across all prefixes so
+        # stale DS4_HELPER_GB / DS4_HELPER_RECENT* cannot abort helper_parse on startup.
+        _pop_bases(old_env, _helper_all_bases)
+    else:
+        # Always use the current visible APU index (CLI --env still overrides via parse_env(a.env)).
+        _pop_bases(old_env, ("DS4_HELPER",))
+        if not same_gpus:
+            _pop_bases(old_env, ("DS4_HELPER_GB", "DS4_WARM_CAP_GB"))
+        else:
+            # Same GPUs: keep user-tuned budgets only if they remain valid and fit the current APU capacity.
+            old_hgb = next((old_env[k] for k in old_env if N.shown(str(k)) in ("DS4_HELPER_GB", "MAYA_DS4_HELPER_GB")), None)
+            old_wgb = next((old_env[k] for k in old_env if N.shown(str(k)) in ("DS4_WARM_CAP_GB", "MAYA_DS4_WARM_CAP_GB")), None)
+            if old_hgb is not None or old_wgb is not None:
+                try:
+                    hv = float(old_hgb) if old_hgb is not None else float(helper_env["MAYA_DS4_HELPER_GB"])
+                    wv = float(old_wgb) if old_wgb is not None else float(helper_env["MAYA_DS4_WARM_CAP_GB"])
+                    fits = 0.0 < hv <= 1024.0 and wv >= 0.0 and (hv + wv) <= int(apu_gb)
+                except (TypeError, ValueError):
+                    fits = False
+                if not fits:
+                    _pop_bases(old_env, ("DS4_HELPER_GB", "DS4_WARM_CAP_GB"))
+    env = {**helper_env, **old_env, **parse_env(a.env)}
     if rmark is not None:
         rmark[0](env, *rmark[1:])
     if env:
@@ -11368,20 +11437,29 @@ def hy4_amd(gpus: list) -> bool:
     return any(g.get("vendor") == "amd" or str(g.get("arch") or "").startswith("gfx") for g in gpus or [])
 
 
-def amd_gpu_limit_gib() -> float | None:
-    """Linux: the memory the amdgpu driver lets programs take on a GPU - its VRAM and its share of the RAM (GTT: on
+def amd_gpu_limit_gib(drm_root: Path | None = None) -> float | None:
+    """Linux: the memory the amdgpu driver lets programs take on an APU - its VRAM and its share of the RAM (GTT: on
     an APU nearly all of what the engine uses; half the RAM unless the kernel was told more, e.g.
-    ttm.pages_limit) - the largest card's, from sysfs; None where it does not say."""
-    best = None
-    for d in sorted(Path("/sys/class/drm").glob("card[0-9]*/device")) if sys.platform.startswith("linux") else ():
+    ttm.pages_limit). Prefers integrated APU nodes (vram < 8 GiB and gtt > vram) so a discrete eGPU beside an APU
+    does not mask the APU's GTT cap; falls back to the largest AMD card if no APU node is distinguishable."""
+    if drm_root is None:
+        if not sys.platform.startswith("linux"):
+            return None
+        drm_root = Path("/sys/class/drm")
+    best_apu, best_any = None, None
+    for d in sorted(drm_root.glob("card[0-9]*/device")):
         try:
             if (d / "vendor").read_text().strip().lower() != "0x1002":
                 continue
-            b = int((d / "mem_info_gtt_total").read_text()) + int((d / "mem_info_vram_total").read_text())
+            vram = int((d / "mem_info_vram_total").read_text())
+            gtt = int((d / "mem_info_gtt_total").read_text())
+            gib = (gtt + vram) / 2**30
         except (OSError, ValueError):
             continue
-        best = max(best or 0.0, b / 2**30)
-    return best
+        if vram < (8 << 30) and gtt > vram:
+            best_apu = max(best_apu or 0.0, gib)
+        best_any = max(best_any or 0.0, gib)
+    return best_apu if best_apu is not None else best_any
 
 
 def hy4_apu_gib(gpus: list) -> float:

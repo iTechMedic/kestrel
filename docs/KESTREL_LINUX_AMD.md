@@ -139,20 +139,23 @@ the setup or the dashboard later saves the file, it writes these settings back u
   "KESTREL_DS4_HELPER": "1", "KESTREL_DS4_HELPER_GB": "100", "KESTREL_DS4_HELPER_EXL3": "1",
   "KESTREL_DS4_FLOW_HELPER": "1", "KESTREL_DS4_WARM_CAP_GB": "14", "KESTREL_DS4_DSPARK_CUM": "0.2",
   "KESTREL_DS4_PROMPT_PICK": "length:1024", "KESTREL_DS4_ROUTE_FUSE": "2", "KESTREL_DS4_DECODE_TRIM": "12",
-  "KESTREL_DS4_LANE_SPIN_US": "200", "KESTREL_DS4_RESIDENT_TOPK": "3", "KESTREL_DS4_AHEAD_EXL3": "1",
-  "EXL3_WMMA": "1", "EXL3_WMMA_GFX12": "1", "DS4_INDEX_TC_GFX12": "1",
+  "KESTREL_DS4_LANE_SPIN_US": "200", "KESTREL_DS4_AHEAD_EXL3": "1",
+  "EXL3_WMMA": "1",
   "DS4_RING_MB": "auto", "DS4_STREAM_PRIO": "0", "KESTREL_DS4_SLOT_KEEP": "1",
   "DS4_ENGRAM_PREFETCH": "1", "DS4_ENGRAM_CACHE_MB": "4096",
   "KESTREL_DS4_SPEC_STAGED": "1", "KESTREL_DS4_SPEC_STAGED_MIN": "4096",
-  "DS4_PROMPT_LIGHT": "64", "DS4_PROMPT_LIGHT_FILES": "64", "DS4_FILE_HOT_GB": "16", "DS4_X3_FAT_ROWS": "256"
+  "DS4_FILE_HOT_GB": "16", "DS4_X3_FAT_ROWS": "256"
 }
 ```
 
-> **One of these changes the answers:** `KESTREL_DS4_RESIDENT_TOPK=3` computes only the 3 heaviest of each decoded
-> token's 6 routed experts. It makes decoding faster and the answers slightly different from the full model (like the
-> dashboard's Turbo button does). Leave it out for the model's exact answers. Everything else here gives the same
-> answers as without it, except that `DS4_INDEX_TC_GFX12=1` adds the indexer's scores up in another order: the last
-> bits differ, so a long greedy answer can part from the default kernel's after a while, at the same quality.
+> **Exactness and opt-in tuning:** The config above runs all 6 routed experts per token for full model quality.
+> Optional opt-in settings not enabled by default here: `KESTREL_DS4_RESIDENT_TOPK=3` computes only the 3 heaviest of
+> each decoded token's 6 routed experts (faster decode, slightly different answers, like the dashboard's Turbo button);
+> `EXL3_WMMA_GFX12=1` enables RDNA 4 matrix-core EXL3 prefill kernels (different FP accumulator grouping/rounding
+> than the portable path; see [EXL3_RDNA4.md](EXL3_RDNA4.md)); `DS4_INDEX_TC_GFX12=1` runs the sparse-attention indexer
+> on RDNA 4 matrix cores (different FP accumulation order; last bits can differ on long greedy runs); and
+> `DS4_PROMPT_LIGHT=64` / `DS4_PROMPT_LIGHT_FILES=64` compute lightly used prompt experts on the helper instead of
+> copying them to the lead GPU (not bit-identical to lead-only sum order).
 
 What each one does (more in [SETTINGS.md](SETTINGS.md)):
 
@@ -168,12 +171,13 @@ What each one does (more in [SETTINGS.md](SETTINGS.md)):
 | `KESTREL_DS4_ROUTE_FUSE=2`, `KESTREL_DS4_DECODE_TRIM=12` | fewer, fused kernel launches per decoded token (the same results, checked at load) |
 | `KESTREL_DS4_LANE_SPIN_US=200` | the CPU lane's threads sleep sooner when idle, leaving the APU more of its shared power for the 8060S |
 | `KESTREL_DS4_AHEAD_EXL3=1` | while decoding, the next layer's likely experts are read ahead from the files |
-| `EXL3_WMMA=1`, `EXL3_WMMA_GFX12=1` | matrix-core prompt kernels for EXL3, including on RDNA 4 (the R9700) |
-| `DS4_INDEX_TC_GFX12=1` | the sparse attention's indexer on the R9700's matrix cores: prompts from 64K up read 7-21% faster (250K in 170 s instead of 206 s), shorter ones 1-3% faster, answers the same speed. The log says "the indexer's scores on the WMMAs" at the first prompt |
+| `EXL3_WMMA=1` | matrix-core prompt kernels for EXL3 on validated architectures (`gfx1151` 8060S); RDNA 4 (`gfx1201`) stays on the portable path unless opted in with `EXL3_WMMA_GFX12=1` |
+| `EXL3_WMMA_GFX12=1` *(opt-in, not in the block above)* | matrix-core EXL3 prompt kernels on RDNA 4 (R9700); different accumulator grouping/rounding than the portable path (see [EXL3_RDNA4.md](EXL3_RDNA4.md)) |
+| `DS4_INDEX_TC_GFX12=1` *(opt-in, not in the block above)* | the sparse attention's indexer on the R9700's matrix cores: prompts from 64K up read 7-21% faster (250K in 170 s instead of 206 s), shorter ones 1-3% faster, answers the same speed (different FP accumulation order). The log says "the indexer's scores on the WMMAs" at the first prompt |
 | `KESTREL_DS4_SLOT_KEEP=1` | conversations are kept across requests and restarts, so a returning agent session isn't read again |
 | `DS4_ENGRAM_PREFETCH=1`, `DS4_ENGRAM_CACHE_MB=4096` | a prompt's Engram rows are read ahead, with a 4 GB cache of them |
 | `KESTREL_DS4_SPEC_STAGED=1`, `KESTREL_DS4_SPEC_STAGED_MIN=4096` | in prompt chunks of 4,096 rows or more, a layer's first experts are copied while its attention still runs |
-| `DS4_PROMPT_LIGHT=64`, `DS4_PROMPT_LIGHT_FILES=64` | a prompt chunk's lightly used experts (under 64 rows) are computed on the helper instead of copied to the R9700, including ones read from the files |
+| `DS4_PROMPT_LIGHT=64`, `DS4_PROMPT_LIGHT_FILES=64` *(opt-in, not in the block above)* | a prompt chunk's lightly used experts (under 64 rows) are computed on the helper instead of copied to the R9700, including ones read from the files (not bit-identical to lead-only sum order) |
 | `DS4_FILE_HOT_GB=16` | the 16 GB of file experts prompts use most are read through the page cache (and read ahead after loading), the rest unbuffered |
 | `DS4_X3_FAT_ROWS=256` | a prompt chunk's busiest experts (256 rows or more) are decoded once to FP16 and multiplied with the GPU library's matrix routines |
 | `DS4_RING_MB=auto`, `DS4_STREAM_PRIO=0` | the copy ring sized from the measured link; copies at the default stream priority |

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "maya/core/glm_model.hpp"
+#include "maya/core/glm_p2p_slots.hpp"
 #include "maya/core/remote_experts.hpp"
 #include "maya/kernels/glm_fast.hpp"
 #include "maya/kernels/glm_kv_stream.hpp"
@@ -1011,6 +1012,7 @@ struct Glm5Model::FastState {
         cudaEvent_t ev_hop = nullptr;
         cudaEvent_t ev_tok[32] = {};        // window_pipe's hop of each token slot (its threads record and wait out of
         cudaEvent_t ev_pick[32] = {};       // turn) ... and (the last part) each token's pick copied out (kPipeSlots)
+        maya::core::PipeSlotTransport hop_tr[32] = {};   // producer-published transport per slot (read by consumer)
         int bank = 0;                       // ... the slots' bank this window (they alternate: kPipeMax a bank)
         bool pick_sampled = false;          // ... the picks drawn with pick_sp (row t at its counter + t), not argmax
         // ... the tokens past the first wrong draft skip their heavy kernels: the head part's pinned word per bank

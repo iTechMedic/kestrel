@@ -75,9 +75,12 @@ change `"host"`.
 
 ### Exact answers
 
-`KESTREL_DS4_RESIDENT_TOPK=3` computes only the 3 heaviest of each decoded token's 6 experts. Decoding is faster and
-the answers differ slightly from the full model's. Remove that line for the model's exact answers. No other setting
-changes the answers.
+As shipped, the example config runs all 6 routed experts per token and leaves `EXL3_WMMA_GFX12`, `DS4_INDEX_TC_GFX12`,
+`DS4_PROMPT_LIGHT`, and `DS4_PROMPT_LIGHT_FILES` unset. Optional opt-in settings:
+- `"KESTREL_DS4_RESIDENT_TOPK": "3"` — computes only the 3 heaviest of each decoded token's 6 routed experts (faster decode, slightly different answers, like the dashboard's Turbo button).
+- `"EXL3_WMMA_GFX12": "1"` — RDNA 4 matrix-core EXL3 prefill kernels (different accumulator grouping/rounding than the portable path; see [EXL3_RDNA4.md](../docs/EXL3_RDNA4.md)).
+- `"DS4_INDEX_TC_GFX12": "1"` — RDNA 4 matrix-core sparse-attention indexing (different FP accumulation order).
+- `"DS4_PROMPT_LIGHT": "64"`, `"DS4_PROMPT_LIGHT_FILES": "64"` — computes lightly used prompt experts on the helper instead of copying them to the lead GPU (not bit-identical to lead-only sum order).
 
 ### When you save from the dashboard
 

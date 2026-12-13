@@ -3048,8 +3048,8 @@ FusedScratchScope::~FusedScratchScope() {
     fused_scratch_bytes = previous_bytes_;
 }
 namespace {
-// MAYA_DS4_PREFILL_FUSED: unset = on for gfx1151 (Strix / Gorgon Halo, where it is measured), 1 = on wherever the
-// fused experts run (gfx1100, RDNA4: not measured), 0 = off
+// MAYA_DS4_PREFILL_FUSED: unset = on for gfx1151 (Strix / Gorgon Halo), 1 = on wherever the fused experts run
+// (including opt-in on gfx1200/gfx1201 RDNA4), 0 = off
 bool fused_on() {
     static const int mode = [] {
         const char* v = std::getenv("MAYA_DS4_PREFILL_FUSED");
@@ -3057,15 +3057,16 @@ bool fused_on() {
     }();
     if (mode >= 0) return mode == 1;
     static std::mutex mu;
-    static std::map<int, bool> halo;   // (a device's answer, asked once)
+    static std::map<int, bool> cached;   // (a device's answer, asked once)
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) return false;
     std::lock_guard<std::mutex> lk(mu);
-    const auto it = halo.find(dev);
-    if (it != halo.end()) return it->second;
+    const auto it = cached.find(dev);
+    if (it != cached.end()) return it->second;
     cudaDeviceProp prop{};
-    const bool on = cudaGetDeviceProperties(&prop, dev) == cudaSuccess && std::strncmp(prop.gcnArchName, "gfx1151", 7) == 0;
-    halo[dev] = on;
+    const bool on = cudaGetDeviceProperties(&prop, dev) == cudaSuccess &&
+                    std::strncmp(prop.gcnArchName, "gfx1151", 7) == 0;
+    cached[dev] = on;
     return on;
 }
 // (the same decision for the set's two passes: none of what it reads differs between them)

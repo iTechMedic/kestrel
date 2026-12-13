@@ -1295,7 +1295,7 @@ __global__ void __launch_bounds__(256) index_score_tc_kernel(const float* __rest
 #if defined(DS4_INDEX_WMMA)   // (2^(e - 4): gfx11 at [..][tile][head % 2][head % 16 / 2] = D's order; gfx12's D element i is head 8 * hi + i - plain head order)
             const int r = r0 + u;
             if ((lane & 7) == 0)
-#if defined(__GFX12__)
+#if defined(__GFX12__) || defined(__gfx1200__) || defined(__gfx1201__)
                 ((float*) eq)[lane / 8 * NQ + (r & ~15) + (r & 15)] = ldexpf(1.0f, e - 4);
 #else
                 ((float*) eq)[lane / 8 * NQ + (r & ~15) + (r & 1) * 8 + (r & 15) / 2] = ldexpf(1.0f, e - 4);
@@ -1371,7 +1371,7 @@ __global__ void __launch_bounds__(256) index_score_tc_kernel(const float* __rest
         __syncthreads();
         if (tile + (int) gridDim.x < ntiles) fetch(tile + gridDim.x);   // (in flight beside the MMAs below)
 #if defined(DS4_INDEX_WMMA)
-#if defined(__GFX12__)
+#if defined(__GFX12__) || defined(__gfx1200__) || defined(__gfx1201__)
         // RDNA 4 (gfx12, wave32): the same integers through the _gfx12 iu8 WMMA, but a lane holds only 8 values of its
         // row (no duplication): lane m head m's values [8 * hi .. +8) of each 16-value half, and D's element i is
         // head 8 * hi + i (key lane % 16) - the head order plain, the products the same (sparse_attn_wmma's layout).
@@ -2445,12 +2445,14 @@ __global__ void __launch_bounds__(kThreads) sparse_attn_packed_kernel(const floa
 // dimensions w * 64 .. + 64 (A: lane m and m + 16 hold head m's 16 values; B: lane n and n + 16 column n's; D's
 // element i: head 2i + lane / 16 on gfx11, 8 * (lane / 16) + i on gfx12; column lane % 16). gfx12 takes only
 // dimensions 8 * (lane / 16) .. + 7 of each operand, rather than gfx11's duplicated 16-value operands.
-#if defined(MAYA_USE_HIP) && (defined(__GFX11__) || defined(__GFX12__))
+#if defined(MAYA_USE_HIP) && (defined(__GFX11__) || defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || \
+                              defined(__gfx1103__) || defined(__gfx1150__) || defined(__gfx1151__) || defined(__gfx1152__) || \
+                              defined(__GFX12__) || defined(__gfx1200__) || defined(__gfx1201__))
 #define DS4_ATTN_WMMA 1
 typedef short ds4_s16 __attribute__((ext_vector_type(16)));
 typedef float ds4_f8 __attribute__((ext_vector_type(8)));
 __device__ __forceinline__ ds4_f8 attn_wmma(ds4_s16 a, ds4_s16 b, ds4_f8 c) {
-#if defined(__GFX12__)
+#if defined(__GFX12__) || defined(__gfx1200__) || defined(__gfx1201__)
     using s8 = short __attribute__((ext_vector_type(8)));
     const int k0 = (threadIdx.x & 31) / 16 * 8;
     s8 aa, bb;
@@ -2465,7 +2467,7 @@ __device__ __forceinline__ ds4_f8 attn_wmma(ds4_s16 a, ds4_s16 b, ds4_f8 c) {
 #endif
 }
 __device__ __forceinline__ int attn_wmma_row(int i, int hi) {
-#if defined(__GFX12__)
+#if defined(__GFX12__) || defined(__gfx1200__) || defined(__gfx1201__)
     return 8 * hi + i;
 #else
     return 2 * i + hi;
