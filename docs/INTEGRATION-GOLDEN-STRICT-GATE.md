@@ -24,6 +24,35 @@ in the integration report.
 (`RESIDENT_TOPK=4` + `MISS_SKIP_W=0.16` + `MISS_SKIP_FROM=23`, `serve/models.py:TURBO_ENV`) and remains
 unbenchmarked; `RULES-AMENDMENTS.md` and the route-profile warnings say so where the numbers live.
 
+## Hardening pass after Package 2 (post-review, this branch only)
+
+Three review findings were fixed on `integrate/golden-strict-gate` after `658d7236`, none of them
+touching the frozen branch or any collected evidence:
+
+1. **One directory, one engine start.**  `khv-scored-run.py` no longer resumes into an output
+   directory that holds answers: appending a second engine process under one `--arm/--start-index`
+   would combine independent starts under one identity, with a `start-summary.json` describing only
+   the later process.  Existing evidence is never rewritten; recovery is a new `--out` (or a
+   deletion done by hand), and `khv-scored-abba.sh`'s resume guidance says the same.
+2. **Live-engine detection is fail-closed everywhere and runs at the fork.**  The standalone runner
+   had none, the ABBA preflight used `pgrep -f` (missing binary or unmatched command line looked
+   like an empty machine), and `khv-prod-stability.sh` passed a stage when the process table could
+   not be read.  All three now use `khv-exe-verify.py --foreign` (the GLM serve-start shape, not one
+   fixed path) immediately before every engine launch, and refuse when detection is unavailable or
+   inconclusive.  Detection only: no tool here terminates an engine it did not start.
+3. **The restart probe certifies the whole Quality family.**  It checked `RESIDENT_TOPK=0` and P2P;
+   it now applies Package 1's approximation-family semantics (`kestrel-route-profile.py`: all seven
+   approximation keys across config, installer snapshot and the engine's effective
+   `/proc/<pid>/environ`, alias names and conflicts included) to the process that answers, and
+   records the certification in `start-summary.json` (`quality_profile`).  Older summaries keep the
+   `route_setting`/`p2p` keys the analyzer reads.
+
+The manifest hashed the runner, so the corpus froze forward as **`scored-2`** (`015d2904dd339bc7…`):
+`RULES.md`/`items.jsonl`/`answers.jsonl` byte-identical to `scored-1`, scorer and sandbox tools
+untouched, `scored-1` frozen manifest and baseline archived unchanged and honoured through the
+manifest's `compatible` chain — `RULES-AMENDMENTS.md` carries the full statement.  CPU tests:
+`test-khv-hardening.py`.
+
 ## Divergences from the frozen branch (fixes found after the freeze)
 
 1. **`kestrel-route-profile.py` pins the whole route-approximation family** (commit 3 on this

@@ -38,7 +38,14 @@ KINDS_BY_CATEGORY = {
 }
 ITEM_KEYS = {"id", "category", "prompt", "max_tokens"}
 ANSWER_KEYS = {"id", "category", "gold", "check", "validation"}
-VERSION = "scored-1"
+# scored-2 (2026-12-16): the runner hardened - one directory one engine start, and a fail-closed live-engine check
+# before every fork.  The files that decide an answer (items, answers, RULES) are byte-identical to scored-1, and
+# freeze() carries the superseded digests forward, so results collected under scored-1 stay comparable (the chain
+# and the reasoning live in RULES-AMENDMENTS.md).
+VERSION = "scored-2"
+CONTENT_KEYS = ("RULES.md", "items.jsonl", "answers.jsonl")
+COMPATIBLE_WHY = ("answer-deciding files byte-identical; only runner tooling changed (one directory one engine "
+                  "start, fail-closed pre-launch engine detection)")
 
 
 def scorer():
@@ -263,8 +270,27 @@ def freeze():
     if problems:
         raise SystemExit("the corpus cannot be frozen with %d problems" % problems)
     write_merged(items, answers)
-    hashed = ["RULES.md", "items.jsonl", "answers.jsonl"]
-    files = {name: sha(CORPUS / name) for name in hashed}
+    previous = None
+    if (CORPUS / "manifest.json").exists():
+        previous = json.loads((CORPUS / "manifest.json").read_text(encoding="utf-8"))
+    body = manifest_body(items, counts, previous=previous)
+    (CORPUS / "manifest.json").write_text(json.dumps(body, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    print("frozen: %d items, manifest %s" % (len(items), body["manifest_sha256"][:16]))
+    for name in sorted(body["files"]):
+        print("  %s  %s" % (body["files"][name][:16], name))
+    return 0
+
+
+def manifest_body(items, counts, previous=None):
+    """The manifest body for the corpus on disk, digested the same way freeze() has always digested it.
+
+    `compatible` is the chain of superseded manifest digests this version replaces.  A successor version may call
+    old results comparable only while the files that decide an answer - items, answers, RULES - hash identically in
+    both; the chain is built from the previous manifest at freeze time (carried forward, so the chain never
+    forgets), and `report`/`regress` honour it instead of re-opening frozen evidence.  A content difference breaks
+    the chain rather than papering over it: old runs against a different corpus are a different question.
+    """
+    files = {name: sha(CORPUS / name) for name in CONTENT_KEYS}
     tools = {"khv-scored-corpus.py": HERE / "khv-scored-corpus.py",
              "khv-scored-score.py": SCORER,
              "khv-scored-sandbox.py": HERE / "khv-scored-sandbox.py",
@@ -273,16 +299,17 @@ def freeze():
     for name, path in tools.items():
         if path.exists():
             files[name] = sha(path)
+    compatible = list(previous.get("compatible", [])) if previous else []
+    if previous and previous.get("version") != VERSION:
+        if all(previous.get("files", {}).get(c) == files[c] for c in CONTENT_KEYS):
+            compatible.append({"version": previous.get("version", "?"),
+                               "manifest_sha256": previous.get("manifest_sha256"), "why": COMPATIBLE_WHY})
     body = {"version": VERSION, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "items": len(items),
             "counts": counts, "budgets": BUDGET, "wanted": WANTED, "files": files,
-            "items_file": "items.jsonl", "answers_file": "answers.jsonl"}
+            "items_file": "items.jsonl", "answers_file": "answers.jsonl", "compatible": compatible}
     canonical = json.dumps(body, sort_keys=True)
     body["manifest_sha256"] = hashlib.sha256(canonical.encode()).hexdigest()
-    (CORPUS / "manifest.json").write_text(json.dumps(body, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    print("frozen: %d items, manifest %s" % (len(items), body["manifest_sha256"][:16]))
-    for name in sorted(files):
-        print("  %s  %s" % (files[name][:16], name))
-    return 0
+    return body
 
 
 def sha(path):

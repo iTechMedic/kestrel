@@ -441,11 +441,21 @@ def main():
                          % ", ".join(c[:16] or "unrecorded" for c in collected))
     if collected and collected[0] != manifest["manifest_sha256"]:
         # the corpus files themselves are re-hashed against this manifest above, so a difference here means the
-        # *tools* moved after collection (a scoring amendment): legitimate, but it belongs in the report, not in a
-        # footnote nobody reads.
-        collected_note = ("Collected under manifest `%s…`, scored under `%s…`: the corpus files re-hashed identically, "
-                          "the scoring tools differ (see RULES-AMENDMENTS.md).\n"
-                          % (collected[0][:16], manifest["manifest_sha256"][:16]))
+        # *tools* moved after collection (a scoring amendment, or a recorded successor manifest version):
+        # legitimate, but it belongs in the report, not in a footnote nobody reads.  A digest on the manifest's
+        # compatibility chain is the named case - a versioned-forward toolchain over byte-identical answers,
+        # material and all - and gets said with its versions and the reason, not as an anonymous tool drift.
+        superseded = {c.get("manifest_sha256"): c for c in manifest.get("compatible", [])}
+        if collected[0] in superseded:
+            entry = superseded[collected[0]]
+            collected_note = ("Collected under manifest `%s…` (%s), scored under `%s…` (%s): the successor manifest "
+                              "records the answer-deciding files byte-identical - %s (see RULES-AMENDMENTS.md).\n"
+                              % (collected[0][:16], entry.get("version", "?"), manifest["manifest_sha256"][:16],
+                                 manifest.get("version", "?"), entry.get("why", "")))
+        else:
+            collected_note = ("Collected under manifest `%s…`, scored under `%s…`: the corpus files re-hashed "
+                              "identically, the scoring tools differ (see RULES-AMENDMENTS.md).\n"
+                              % (collected[0][:16], manifest["manifest_sha256"][:16]))
     else:
         collected_note = ""
     if sorted(runs) != ["nonturbo", "turbo"] or sorted(len(runs[a]) for a in runs) != [2, 2]:

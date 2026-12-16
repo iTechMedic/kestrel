@@ -228,11 +228,16 @@ PY
 
 # An engine that is not this run's: a second engine on the card is inside the free VRAM the automatic tiers size
 # themselves from, so its placement and this stage's answers would describe two processes at once.  Detection only -
-# an engine belongs to whoever started it, and nothing here kills one.
+# an engine belongs to whoever started it, and nothing here kills one.  It runs immediately before every stage's
+# engine start, and it fails closed: a process table that cannot be read (rc 2) is not an empty table, and a stage
+# that cannot show the model is free starts on an assumption instead of a measurement.
 foreign_check() {   # foreign_check <stage>
   local out rc
   out=$(python3 "$EXEV" --foreign --proc "$PROC" --self-pid $$ 2>&1); rc=$?
-  [ "$rc" = 2 ] && return 0      # no table to read: nothing detected - the identity gate below is the fail-closed one
+  if [ "$rc" = 2 ]; then
+    log "$1: $(printf '%s' "$out" | tr '\n' ' ')"
+    finish 2 "engine detection unavailable before $1"
+  fi
   [ "$rc" = 0 ] && return 0
   log "$1: $(printf '%s' "$out" | tr '\n' ' ')"
   log "not starting it: stop that run first - this stage would measure two engines at once.  Nothing here kills it."

@@ -13,10 +13,18 @@ template render it, the same calls `serve/server.py` makes when a real request a
 
 It refuses to start unless the corpus on disk still matches `bench-corpus/manifest.json`, unless the engine's
 `/proc/<pid>/exe` digest matches `--expect-sha`, and unless the process environment it can read matches the arm's
-declared environment - the launcher's cheerful "Turbo effective" line is not evidence, `/proc` is.
+declared environment - the launcher's cheerful "Turbo effective" line is not evidence, `/proc` is.  Immediately
+before the engine is forked it reads the process table once more (`khv-exe-verify.py --foreign`, the same gate
+`khv-prod-stability.sh` runs before every stage) and refuses if an engine that is not this run's is live - or if the
+table cannot be read at all, because "nothing was detected" is not "nothing is there".  Detection only: an engine
+started by somebody else is stopped by whoever started it, never by this tool.
 
 Each item is asked once per start, in corpus order, and appended to `answers.jsonl` the moment it returns, so an
-engine that dies at item 300 loses 1 item and not the start.  Re-running the same command resumes.
+engine that dies at item 300 loses 1 item and not the start.  One directory is one engine process: an output
+directory that already holds evidence is refused, never resumed - a second engine process answering into the first
+one's `answers.jsonl` would file two starts under one identity, which is the exact distinction this instrument
+exists to keep.  Existing evidence is never rewritten; recovery is a new `--out` directory, or a deletion done by
+hand with full knowledge of what the old records are.
 """
 
 import argparse
@@ -30,6 +38,7 @@ import sys
 import time
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
 READY_TIMEOUT = 420          # the production load of this model is ~40 s; minutes more covers a cold page cache
 ITEM_TIMEOUT = 900           # one greedy item, 640 tokens at the slowest observed rate, with room
 PLACE_PATTERNS = [
@@ -311,20 +320,62 @@ def undeclared_changes(base, arm_env):
     """Settings the arm moved that nobody declared: a stray MAYA_* here would make the two arms two configurations."""
     return [k for k in environment_diff(base, arm_env) if k not in DECLARED]
 
+def fresh_start_dir(out):
+    """Claim an output directory for exactly one engine start, or refuse.
+
+    Answers appended by a second engine process under one `--arm/--start-index` would read as one start's evidence
+    while describing two machines' worth of state - the cross-start non-repeatability this corpus exists to measure
+    would hide inside a single `answers.jsonl`, and the `start-summary.json` of the identity, environment and
+    placement would describe only the second process.  So a directory with evidence in it is not resumed: it stays
+    untouched, and the operator recovers by choosing a new one (or by deleting the old one themselves).
+    """
+    out = Path(out).expanduser()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(
+            "%s already holds evidence of an earlier engine start (%s): this runner files one engine process per "
+            "directory and will not append a second one's answers under one start identity.  Recovery: run this "
+            "start with a new --out directory - everything here stays exactly as it is - or delete this directory "
+            "yourself, once you know what its records are worth."
+            % (out, ", ".join(sorted(p.name for p in out.iterdir())[:6])))
+    out.mkdir(parents=True, exist_ok=True)
+    return out
+
+
+def guard_no_live_engine(proc=None):
+    """Refuse to start a second engine beside a live one - and refuse to guess about it.
+
+    `khv-exe-verify.py --foreign` is the canonical gate (the same one `khv-prod-stability.sh` runs before every
+    stage): an engine is whatever the process table says is executing a GLM serve start, outside this run's own
+    process tree, so a differently built or differently named engine counts too.  Exit 1 means one is running; exit
+    2 - or a gate that cannot answer - means the table itself is unavailable, and a machine that cannot see its own
+    process table cannot promise that the model is not already held.  Both stop the start.  Nothing here sends a
+    signal to any process but this runner's own child.
+    """
+    argv = [sys.executable, str(HERE / "khv-exe-verify.py"), "--foreign"]
+    if proc:
+        argv += ["--proc", str(proc)]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True)
+    except OSError as e:                        # the gate itself missing is detection failing, not detection passing
+        raise SystemExit("refusing to start an engine: production-engine detection could not run (%s).  A start "
+                         "that cannot check for a live engine is a start taken beside one." % e)
+    if r.returncode == 0:
+        return
+    seen = (r.stdout or r.stderr).strip().replace("\n", "  ")
+    if r.returncode == 1:
+        raise SystemExit("refusing to start: an engine is already running - %s.  Stop it first, by whoever started "
+                         "it: this tool never terminates an engine it did not start." % seen)
+    raise SystemExit("refusing to start an engine: production-engine detection is unavailable - %s.  Run this where "
+                     "the process table can be read (Linux, /proc; PROC=<table> points the gate elsewhere)." % seen)
+
 
 # ------------------------------------------------------------------ the run
 def run_start(args):
     tree = Path(args.tree).expanduser().resolve()
     config = Path(args.config).expanduser().resolve()
-    out = Path(args.out).expanduser()
-    out.mkdir(parents=True, exist_ok=True)
+    out = fresh_start_dir(args.out)
     items, manifest = check_corpus(args.corpus)
     answers_path = out / "answers.jsonl"
-    done = {}
-    if answers_path.exists():
-        for rec in load_jsonl(answers_path):
-            done[rec["id"]] = rec
-        print("resuming: %d of %d items already answered here" % (len(done), len(items)))
     if args.limit:
         items = items[: args.limit]
 
@@ -344,6 +395,7 @@ def run_start(args):
     print("prompt renderer: %s (%d tokens for 'ping')" % (template_info["template"], len(template_info["ids"])))
 
     log_path = out / "engine.log"
+    guard_no_live_engine()      # the last read of the process table before the fork, not a check made minutes ago
     started = time.time()
     engine = Engine(cmd, env, tree, log_path)
     ident = engine.identity()
@@ -374,8 +426,6 @@ def run_start(args):
     try:
         with answers_path.open("a", encoding="utf-8") as sink:
             for item in items:
-                if item["id"] in done:
-                    continue
                 rendered = render(item["prompt"])
                 t0 = time.time()
                 try:
@@ -400,7 +450,7 @@ def run_start(args):
                 asked += 1
                 if asked % 10 == 0:
                     print("  %d/%d asked (last %s: %d tok in %.1f s, finish %s)"
-                          % (asked + len(done), len(items), item["id"], fields["produced"], wall,
+                          % (asked, len(items), item["id"], fields["produced"], wall,
                              fields["finish"] or "-"), flush=True)
     finally:
         engine.close()

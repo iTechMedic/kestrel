@@ -20,16 +20,21 @@ Per start it records the process the kernel actually ran (`/proc/<pid>/exe` hash
 placement lines from its log, the routing/tier counters it printed, and memory as seen before the load, after
 READY and after the last request (`MemAvailable` plus each GPU's used VRAM and busy per cent).
 
-It refuses to start unless the engine environment says `MAYA_GLM_RESIDENT_TOPK=0` with P2P off, unless no other
-engine is running, and unless the binary matches `--expect-sha` — so a probe can never run on something other than
-the installed production Quality setup.
+It refuses to start unless the engine's *effective* process environment pins the whole Quality route family —
+`MAYA_GLM_RESIDENT_TOPK=0` read through its alias names, every other route approximation off across config,
+installer snapshot and process environment, and P2P off — under the same semantics
+`tools/kestrel-route-profile.py check --profile quality` applies to a config file (Package 1).  The engine's
+`/proc/<pid>/environ` is the authority: a skip that only the config hides, or a profile key the process carries
+under a stale `KESTREL_`/`STRATA_` name, is still a skip the answers will carry.  It also refuses unless the
+process table (read fail-closed by `khv-exe-verify.py --foreign`) shows no other engine, and unless the binary
+matches `--expect-sha` — so a probe can never run on something other than the installed production Quality setup,
+and never beside an engine this run does not own.
 """
 
 import argparse
 import hashlib
 import importlib.util
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -53,6 +58,46 @@ def load_runner():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+def load_route_profile():
+    """Package 1's profile semantics live one directory up; import them, never restate them."""
+    spec = importlib.util.spec_from_file_location("khv_restart_route_profile", HERE.parent / "kestrel-route-profile.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def quality_gate(route, cfg, procs):
+    """Why this engine start is not the certified Quality profile — [] when it is.
+
+    The same family `tools/kestrel-route-profile.py` certifies a config by: the profile key resolved through the
+    alias set `tools/maya_names.py` exports, the remaining approximations resolved across the config's env, the
+    installer snapshot and the process environment, and alias conflicts named instead of averaged.  What differs
+    is the authority: `check` speaks for a file, this gate speaks for the process that answers, so an unset profile
+    key in the effective environment is a refusal even when a file somewhere says 0 — an engine that started with
+    no pin in its environment started on its defaults.
+    """
+    problems = []
+    env = {"env": procs or {}}
+    value = (procs or {}).get(route.ENV_KEY)
+    conflicts = route.alias_conflicts(env)
+    if conflicts:
+        problems.append("the engine was exec'd with the profile key under more than one name and they disagree: %s"
+                        % ", ".join("%s=%s" % (k, v) for k, v in sorted(conflicts.items())))
+    if route.profile_of(value) != "quality":
+        # the engine's own readout (`glm_fast.cu:8291-8295`) takes MAYA_GLM_RESIDENT_TOPK; a stale-name alias the
+        # engine does not read is not a pin, and an unset key is the engine's default, which is not a certification.
+        alias_hit = next((n for n in route.ENV_ALIASES if procs and n in procs), None)
+        problems.append("MAYA_GLM_RESIDENT_TOPK=%s in the engine's own environment%s: Quality is the pinned 0 read "
+                        "under that very name; unset, defaulted or alias-only certifies nothing"
+                        % (value, ", carried only as %s=%s the engine does not read" % (alias_hit, procs[alias_hit])
+                           if alias_hit else ""))
+    approx, notes = route.approximations(cfg or {}, process_env=procs or {})
+    problems += approx
+    p2p = next((procs[n] for n in route.key_names("MAYA_GLM_P2P") if procs and n in procs), None)
+    if p2p not in (None, "0"):
+        problems.append("MAYA_GLM_P2P=%s: the peer path is not part of the production Quality setup" % p2p)
+    return problems, notes
 
 
 def digest_text(value):
@@ -152,21 +197,13 @@ def main():
 
     cmd, env, _ = R.start_command(tree, config)      # the production config's own env, untouched
     pack = R.glm_pack_of(cmd)
-    # Which processes are running the engine binary, by what the kernel says their exe is.  A command-line pattern
-    # would match this probe's own command (it names the binary), which is how a first attempt refused itself.
-    binary = os.path.realpath(cmd[0])
-    live = []
-    for entry in Path("/proc").iterdir():
-        if not entry.name.isdigit():
-            continue
-        try:
-            if os.path.realpath(os.readlink(entry / "exe")) == binary:
-                live.append(entry.name)
-        except OSError:
-            continue
-    if live:
-        raise SystemExit("the engine binary is already running (pid %s): stop it, or the two fight over the model"
-                         % ", ".join(live))
+    # A second engine on the card fights this one for the model, so the table is read before the fork - and read
+    # fail-closed.  This is the shared gate (khv-exe-verify --foreign), broader than the old scan by the same binary:
+    # an engine of a different build or path holds the model just the same, and a process table that cannot be read
+    # cannot promise there is no engine at all.  Detection only; nothing here signals a process this run did not
+    # start.  (The gate matches serve starts on argv and exe name, so it cannot confuse this probe's own command,
+    # which only names the binary as a flag - the mistake the first hand-rolled scan made.)
+    R.guard_no_live_engine()
     render = R.prompt_renderer(tree, pack)
 
     started = time.time()
@@ -177,14 +214,22 @@ def main():
         engine.close()
         raise SystemExit("the running binary is %s, expected %s" % (ident.get("sha256"), args.expect_sha))
     procs = engine.process_env() or {}
-    topk, p2p = procs.get("MAYA_GLM_RESIDENT_TOPK"), procs.get("MAYA_GLM_P2P")
-    if topk != "0" or (p2p not in (None, "0")):
+    route = load_route_profile()
+    try:
+        _, cfg = route.read_config(args.config)
+    except route.ConfigError as e:                   # a config the profile tool cannot read is not a certified file
         engine.close()
-        raise SystemExit("this probe only measures the production Quality setup: the engine says RESIDENT_TOPK=%s "
-                         "P2P=%s" % (topk, p2p))
+        raise SystemExit("the config cannot be read as a Kestrel config, so its profile cannot be certified: %s" % e)
+    gate_problems, gate_notes = quality_gate(route, cfg, procs)
+    if gate_problems:
+        engine.close()
+        raise SystemExit("this probe only measures the production Quality setup: %s" % "; ".join(gate_problems))
+    topk, _topk_name = procs.get(route.ENV_KEY), route.ENV_KEY
+    p2p = procs.get("MAYA_GLM_P2P")
     at_ready = memory_snapshot()
-    print("engine pid %s %s, READY in %.0f s, RESIDENT_TOPK=%s P2P=%s"
-          % (ident.get("pid"), str(ident.get("sha256"))[:16], time.time() - started, topk, p2p or "unset"), flush=True)
+    print("engine pid %s %s, READY in %.0f s, Quality family pinned: RESIDENT_TOPK=%s P2P=%s%s"
+          % (ident.get("pid"), str(ident.get("sha256"))[:16], time.time() - started, topk, p2p or "unset",
+             ("  notes: " + "; ".join(gate_notes)) if gate_notes else ""), flush=True)
 
     records, failures = [], []
     try:
@@ -232,7 +277,13 @@ def main():
             "engine_ready": engine.ready_at,
             "engine_settings": {k: R.digest_of(v) for k, v in sorted(procs.items())
                                 if k.startswith(("MAYA_", "HIP", "ROCR", "GLOO"))},
-            "route_setting": procs.get("MAYA_GLM_RESIDENT_TOPK"), "p2p": procs.get("MAYA_GLM_P2P") or "unset",
+            "route_setting": topk, "p2p": p2p or "unset",
+            # the whole family, certified at the effective environment before any question was asked; the analyzer's
+            # route_setting/p2p rows above stay the reading surface for historical summaries
+            "quality_profile": {"certified": True, "profile_key": topk, "profile_key_name": _topk_name,
+                                "approximation_notes": gate_notes,
+                                "semantics": "kestrel-route-profile approximation family, resolved against "
+                                             "/proc/<pid>/environ"},
             "placement": sorted({line.strip() for pat in COUNTER_PATTERNS for line in re.findall(pat, text)})[:60],
             "memory": {"before_load": before, "at_ready": at_ready, "after_run": after},
             "draft_totals": {"accepted": sum(r["draft_accepted"] for r in records),

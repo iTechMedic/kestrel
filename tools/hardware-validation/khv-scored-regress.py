@@ -128,9 +128,18 @@ def cmd_check(args):
                   % (subset["subset_manifest"][:16], manifest["manifest_sha256"][:16]))
             return 2
     elif base.get("corpus_manifest") != manifest["manifest_sha256"]:
-        print("ERROR the corpus moved: baseline recorded against `%s`, this corpus is `%s`"
-              % (str(base.get("corpus_manifest"))[:16], manifest["manifest_sha256"][:16]))
-        return 2
+        # a digest on the manifest's compatibility chain is not a moved corpus: the successor version records the
+        # answer-deciding files byte-identical and only the tooling versioned forward (see RULES-AMENDMENTS.md).
+        # Anything else - same content hashes or not - is a corpus this baseline was never asked against.
+        superseded = {c.get("manifest_sha256") for c in manifest.get("compatible", [])}
+        if base.get("corpus_manifest") in superseded:
+            print("note: baseline recorded under superseded manifest `%s`; the current `%s` records its "
+                  "answer-deciding files byte-identical, only the tooling versioned forward"
+                  % (str(base.get("corpus_manifest"))[:16], manifest["manifest_sha256"][:16]))
+        else:
+            print("ERROR the corpus moved: baseline recorded against `%s`, this corpus is `%s`"
+                  % (str(base.get("corpus_manifest"))[:16], manifest["manifest_sha256"][:16]))
+            return 2
     ids = list(subset["ids"]) if subset is not None else None
     if args.arm:
         unknown = [a for a in args.arm if a not in base["arms"]]

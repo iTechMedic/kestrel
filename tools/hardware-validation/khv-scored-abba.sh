@@ -3,13 +3,17 @@
 #
 #   ./khv-scored-abba.sh                       # turbo, nonturbo, nonturbo, turbo
 #   LIMIT=6 ./khv-scored-abba.sh               # a preflight of the first six items, one start
-#   ORDER="turbo:1" ./khv-scored-abba.sh       # one start, to resume a broken ABBA
+#   RUNS=$PWD/runs-2 ORDER="turbo:1" ./khv-scored-abba.sh    # redo one start - into fresh evidence, never into
+#                                                            # a directory that already holds a start's answers
 #
 # What it refuses to do:
 #   * run anything but the binary you named (checked against the image on disk before the engine starts, and again
 #     through /proc/<pid>/exe inside the runner);
 #   * run beside a live production engine - the model is one copy of 94.7 GB, and a second instance would either fail
-#     to load or change what the first one measures;
+#     to load or change what the first one measures.  The table is read fail-closed (an unreadable table is not an
+#     empty one) before the first start, and the runner repeats that read immediately before every engine it forks;
+#   * append a second engine process into a start directory that already holds answers - one directory is one
+#     start, so a broken ABBA is continued with fresh directories, not resumed in place;
 #   * keep going after a start fails: an ABBA with a missing pair is not a comparison, and the third start would burn
 #     another load cycle to produce nothing;
 #   * touch the live config: the runner reads it and changes one environment variable per arm (RESIDENT_TOPK) plus
@@ -30,7 +34,6 @@ RUNS=${RUNS:-$HARNESS/runs}
 EXPECT_SHA=${EXPECT_SHA:?EXPECT_SHA=<sha256 of build-hip/maya> is required: the run must name the binary it measured}
 ORDER=${ORDER:-"turbo:1 nonturbo:2 nonturbo:3 turbo:4"}   # ABBA: each arm's second start follows the other arm's
 LIMIT=${LIMIT:-0}
-PROD_PROCESS=${PROD_PROCESS:-maya --serve}
 
 log() { printf '%s %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf 'REFUSED: %s\n' "$*" >&2; exit 2; }
@@ -42,9 +45,13 @@ GOT_SHA=$(sha256sum "$BIN" | cut -d" " -f1)
 [ "$GOT_SHA" = "$EXPECT_SHA" ] || die "$BIN is $GOT_SHA, expected $EXPECT_SHA: the installed engine changed, or the\
  expected digest did"
 [ -f "$CORPUS/manifest.json" ] || die "$CORPUS has no manifest.json: freeze the corpus first"
-if pgrep -f "$PROD_PROCESS" >/dev/null; then
-  die "an engine is already running ($PROD_PROCESS): stop production first, or the two instances fight over the model\
- and neither number means anything"
+# Fail-closed preflight: khv-exe-verify --foreign exits 1 when the process table shows an engine that belongs to
+# nobody in this run, and 2 when the table cannot be read at all - "nothing was detected" is not "nothing is there",
+# so both stop the ABBA before the first 90 GB load.  An old pgrep -f preflight treated a missing pgrep, and a
+# command line that does not match the pattern, as an empty machine.  Detection only: nothing here kills an engine
+# it did not start, and the runner repeats this exact gate before every engine it forks.
+if ! DET=$(python3 "$HARNESS/khv-exe-verify.py" --foreign 2>&1); then
+  die "cannot start an ABBA: $(printf '%s' "$DET" | tr '\n' ' ')"
 fi
 
 MANIFEST_SHA=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_sha256"])' \
@@ -69,7 +76,9 @@ for spec in $ORDER; do
        --arm "$arm" --start-index "$index" --out "$out" --expect-sha "$EXPECT_SHA" "${EXTRA[@]}" \
        2>&1 | tee "$out/runner.log"; then
     die "start $arm/$index failed (see $out/runner.log): stopping without running the rest, because a half ABBA answers\
- nothing.  Re-run the same ORDER to resume the answered items."
+ nothing.  The answers already collected stay untouched and are NOT resumed - the runner refuses to append a second\
+ engine process under one start identity.  Continue with fresh evidence: re-run the whole ORDER with RUNS=<new dir>,\
+ or the missing starts at unused indices."
   fi
   python3 - "$out/start-summary.json" <<'PY'
 import json, sys
