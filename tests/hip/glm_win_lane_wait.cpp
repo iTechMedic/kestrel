@@ -1,0 +1,442 @@
+// tests/hip/glm_win_lane_wait.cpp - the GLM speculative window's CPU-lane answer waits, over a live peer
+// mailbox, driven through the window's own dispatch (maya::core::glm_win_wait_token / glm_win_wait_group,
+// include/maya/core/glm_win_wait.hpp) exactly as src/core/glm_window.cu's lane_wait calls them.  One GPU, two
+// streams: the second stream replays the helper's wait_setup + signal_done per layer, as
+// tests/hip/glm_peer_mailbox.cpp does for the launchers themselves.
+//
+// What this pins: a peer route whose token the helper had no expert for publishes that token's seq word with
+// glm_hip_mb::kSeqNoAddBit (glm_hip_mailbox.cu:203), while the helper's ack is always the plain seq
+// (peer_signal_done_kernel, glm_hip_mailbox.cu:305).  The seq word only matches that ack once the bit is masked
+// off.  Fed to the generic gf::moe_cpu_wait / moe_cpu_wait_rows - what the window's scalar arm did before the
+// reader choice was factored out - it never matches: the wait spins ~30 s, gives up (wait_diag code 2), and
+// adds the answer part the helper never wrote.  Stalled turn, wrong token, no error anywhere.
+//
+// Cases (each in both arms: a wait a token, and the one rows launch the window takes when the helper's prompt
+// exchange is ready or MAYA_GLM_WIN_WAIT_ROWS=1):
+//   peer/flagged-no-add - every token pne == 0: nothing added, no give-up
+//   peer/answer-adds    - every token pne >  0: the helper's answer added once a layer
+//   peer/mixed-tokens   - a flagged token and a working token in one group (the decode shape)
+//   cpu-lane            - no peer: the host CPU lane's own answer through the generic readers, and the seq word
+//                         0 / null seq slot that must launch nothing
+//
+// The two lanes share this one GPU, and the helper's spin budget is HALF the lead's (1 << 35 in
+// peer_wait_setup_kernel against 1 << 36 in the wait readers): when another process has the device, the helper
+// gives up first, its acks then run past what the lead is waiting for, and every later wait of the case spins
+// out.  That is a scheduling failure, not the product's, so a helper that gave up ends the run as 77 (a ctest
+// skip) after the first iteration instead of an hour of spinning.  The syncs that read it sit on iteration
+// boundaries, where the helper's graph has legitimately run out of layers - a sync inside an iteration would
+// itself strand the helper's remaining layers and cause the very overrun it looks for.
+#include "maya/core/glm_win_wait.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cuda_runtime.h>
+#include <vector>
+
+namespace mb = maya::kernels::glm_hip_mb;
+namespace gf = maya::kernels::glmf;
+
+using maya::core::glm_win_wait_group;
+using maya::core::glm_win_wait_rows;
+using maya::core::glm_win_wait_rows_env;
+using maya::core::glm_win_wait_token;
+
+#define CK(x) do { \
+    cudaError_t _e = (x); \
+    if (_e != cudaSuccess) { \
+        std::fprintf(stderr, "HIP error %d (%s) at %s:%d\n", (int) _e, cudaGetErrorString(_e), __FILE__, __LINE__); \
+        return 1; \
+    } \
+} while (0)
+
+namespace {
+
+constexpr int E = 256;        // n_embd: a multiple of 4, the HIP reader adds float4s
+constexpr int NE = 32;        // n_expert
+constexpr int K = 8;          // experts routed a token
+constexpr int kT = 3;         // the window group's tokens (> 1: what the peer window requires)
+// a case's shape, argv[1] and argv[2] (a wrong lane reader stalls ~30 s a token a layer, so a demonstration of
+// one runs "1 1"; the shape a normal run uses stays 4 x 6, which is 24 answered rounds an arm)
+int g_layers = 4;
+int g_iters = 6;
+constexpr float kPoison = 999.0f;   // ans[t].part when the helper wrote nothing
+
+int g_fails = 0;
+
+void expect(bool ok, const char* what) {
+    if (!ok) {
+        std::fprintf(stderr, "FAIL: %s\n", what);
+        ++g_fails;
+    }
+}
+
+void set_rows_env(const char* v) {
+#if defined(_WIN32)
+    _putenv_s("MAYA_GLM_WIN_WAIT_ROWS", v != nullptr ? v : "");
+#else
+    if (v != nullptr) setenv("MAYA_GLM_WIN_WAIT_ROWS", v, 1);
+    else unsetenv("MAYA_GLM_WIN_WAIT_ROWS");
+#endif
+}
+
+/// MAYA_GLM_WIN_WAIT_ROWS and the rows/scalar choice the window makes from it.
+int check_rows_choice() {
+    expect(glm_win_wait_rows(-1, true, 4, true), "unset with a prompt exchange: the rows launch");
+    expect(!glm_win_wait_rows(-1, false, 4, true), "unset with none: a wait a token (the D1 arm)");
+    expect(!glm_win_wait_rows(0, true, 4, true), "MAYA_GLM_WIN_WAIT_ROWS=0: a wait a token");
+    expect(glm_win_wait_rows(1, false, 4, true), "MAYA_GLM_WIN_WAIT_ROWS=1: the rows launch");
+    expect(!glm_win_wait_rows(1, true, 1, true), "one token: no rows launch");
+    expect(!glm_win_wait_rows(1, true, 4, false), "no seq word: no rows launch");
+    expect(!glm_win_wait_rows(1, true, gf::kMaxMvNt + 1, true), "beyond kMaxMvNt: a wait a token");
+
+    set_rows_env(nullptr);
+    expect(glm_win_wait_rows_env() == -1, "unset MAYA_GLM_WIN_WAIT_ROWS reads as -1");
+    set_rows_env("");
+    expect(glm_win_wait_rows_env() == -1, "an empty MAYA_GLM_WIN_WAIT_ROWS reads as -1");
+    set_rows_env("0");
+    expect(glm_win_wait_rows_env() == 0, "MAYA_GLM_WIN_WAIT_ROWS=0 reads as 0");
+    set_rows_env("1");
+    expect(glm_win_wait_rows_env() == 1, "MAYA_GLM_WIN_WAIT_ROWS=1 reads as 1");
+    set_rows_env(nullptr);
+    return g_fails == 0 ? 0 : 1;
+}
+
+/// The window's lane_wait against a live peer mailbox.  The seq counter runs across every case: a stale ack
+/// must never satisfy a later need.
+struct Peer {
+    cudaStream_t lead_s = nullptr, peer_s = nullptr;
+    mb::PeerMailbox* mb_h = nullptr;   // host
+    mb::PeerMailbox* mb_d = nullptr;   // ... and as the devices see it
+    uint32_t* lead_base_d = nullptr;
+    uint32_t* peer_base_d = nullptr;
+    float* logits_d = nullptr;
+    float* out_d = nullptr;            // the lead's FFN rows: what the waits add into
+    float* src_d = nullptr;            // the helper's expert rows: what it publishes as ans[t].part
+    uint8_t* xq_d = nullptr;
+    uint8_t* peer_xq_d = nullptr;
+    unsigned long long* tab_d = nullptr;
+    unsigned long long* hptr_d = nullptr;
+    unsigned long long* plan_ptr_d = nullptr;
+    float* plan_w_d = nullptr;
+    int* plan_id_d = nullptr;
+    uint64_t* peer_ptr_d = nullptr;
+    float* peer_w_d = nullptr;
+    int* skip_d = nullptr;
+    unsigned int* seq_d = nullptr;     // [kT] the window's per-token cpu_seq words
+    unsigned int* diag_d = nullptr;    // [kT][16] MoeDev::wait_diag, a slot a token
+    int* err_h = nullptr;              // the route kernel's host-mapped route_error
+    cudaGraphExec_t helper = nullptr;
+    uint32_t seq_h = 0;
+};
+
+int peer_open(Peer& p) {
+    CK(cudaStreamCreateWithFlags(&p.lead_s, cudaStreamNonBlocking));
+    CK(cudaStreamCreateWithFlags(&p.peer_s, cudaStreamNonBlocking));
+    void* host_p = nullptr;
+    if (hipHostMalloc(&host_p, sizeof(mb::PeerMailbox),
+                      hipHostMallocPortable | hipHostMallocMapped | hipHostMallocCoherent) != hipSuccess) {
+        std::fprintf(stderr, "hipHostMalloc PeerMailbox failed\n");
+        return 1;
+    }
+    std::memset(host_p, 0, sizeof(mb::PeerMailbox));
+    p.mb_h = (mb::PeerMailbox*) host_p;
+    void* dev_p = nullptr;
+    CK(cudaHostGetDevicePointer(&dev_p, host_p, 0));
+    p.mb_d = (mb::PeerMailbox*) dev_p;
+
+    const int xq_bytes = (E / 32) * 36;
+    CK(cudaMalloc(&p.lead_base_d, sizeof(uint32_t)));
+    CK(cudaMalloc(&p.peer_base_d, sizeof(uint32_t)));
+    CK(cudaMalloc(&p.logits_d, (size_t) kT * NE * sizeof(float)));
+    CK(cudaMalloc(&p.out_d, (size_t) kT * E * sizeof(float)));
+    CK(cudaMalloc(&p.src_d, (size_t) g_layers * kT * E * sizeof(float)));   // a distinct row a layer
+    CK(cudaMalloc(&p.xq_d, (size_t) kT * xq_bytes));
+    CK(cudaMalloc(&p.peer_xq_d, (size_t) kT * xq_bytes));
+    CK(cudaMalloc(&p.tab_d, (size_t) g_layers * NE * sizeof(unsigned long long)));
+    CK(cudaMalloc(&p.hptr_d, (size_t) g_layers * NE * sizeof(unsigned long long)));
+    CK(cudaMalloc(&p.plan_ptr_d, (size_t) kT * 8 * sizeof(unsigned long long)));
+    CK(cudaMalloc(&p.plan_w_d, (size_t) kT * 8 * sizeof(float)));
+    CK(cudaMalloc(&p.plan_id_d, (size_t) kT * 8 * sizeof(int)));
+    CK(cudaMalloc(&p.peer_ptr_d, (size_t) kT * 8 * sizeof(uint64_t)));
+    CK(cudaMalloc(&p.peer_w_d, (size_t) kT * 8 * sizeof(float)));
+    CK(cudaMalloc(&p.skip_d, sizeof(int)));
+    CK(cudaMalloc(&p.seq_d, (size_t) kT * sizeof(unsigned int)));
+    CK(cudaMalloc(&p.diag_d, (size_t) kT * 16 * sizeof(unsigned int)));
+    if (cudaHostAlloc((void**) &p.err_h, sizeof(int), cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
+        std::fprintf(stderr, "cudaHostAlloc route_error failed\n");
+        return 1;
+    }
+
+    std::vector<float> logits((size_t) kT * NE, -10.0f);
+    for (int t = 0; t < kT; ++t)
+        for (int j = 0; j < K; ++j) logits[(size_t) t * NE + (t * K + j) % NE] = 5.0f - 0.1f * (float) j;
+    CK(cudaMemcpy(p.logits_d, logits.data(), logits.size() * sizeof(float), cudaMemcpyHostToDevice));
+    std::vector<unsigned long long> hptr((size_t) g_layers * NE, 0x2000ull);   // every expert the helper knows
+    CK(cudaMemcpy(p.hptr_d, hptr.data(), hptr.size() * sizeof(unsigned long long), cudaMemcpyHostToDevice));
+    // the helper's rows, a value a layer: token t's answer from layer l carries (t + 1) << l, so the row the
+    // group ends up with decodes WHICH layers' answers landed (a missing add is a missing bit, not a fudge factor)
+    std::vector<float> src((size_t) g_layers * kT * E);
+    for (int l = 0; l < g_layers; ++l)
+        for (int t = 0; t < kT; ++t)
+            for (int i = 0; i < E; ++i) src[((size_t) l * kT + t) * E + i] = (float) ((t + 1) << l);
+    CK(cudaMemcpy(p.src_d, src.data(), src.size() * sizeof(float), cudaMemcpyHostToDevice));
+    CK(cudaMemset(p.xq_d, 0, (size_t) kT * xq_bytes));
+
+    cudaGraph_t graph = nullptr;
+    CK(cudaStreamBeginCapture(p.peer_s, cudaStreamCaptureModeThreadLocal));
+    for (int l = 0; l < g_layers; ++l) {
+        mb::launch_wait_setup(p.mb_d, p.peer_base_d, l, kT, xq_bytes, p.peer_ptr_d, p.peer_w_d, p.peer_xq_d,
+                              p.skip_d, p.peer_s);
+        mb::launch_signal_done(p.mb_d, p.peer_base_d, l, kT, p.src_d + (size_t) l * kT * E, E, p.peer_s);
+    }
+    CK(cudaStreamEndCapture(p.peer_s, &graph));
+    CK(cudaGraphInstantiate(&p.helper, graph, nullptr, nullptr, 0));
+    CK(cudaGraphDestroy(graph));
+    return 0;
+}
+
+void peer_close(Peer& p) {   // (what is being released is gone either way: the statuses are not worth a line each)
+    if (p.helper != nullptr) (void) cudaGraphExecDestroy(p.helper);
+    (void) cudaFree(p.lead_base_d); (void) cudaFree(p.peer_base_d); (void) cudaFree(p.logits_d);
+    (void) cudaFree(p.out_d); (void) cudaFree(p.src_d); (void) cudaFree(p.xq_d); (void) cudaFree(p.peer_xq_d);
+    (void) cudaFree(p.tab_d); (void) cudaFree(p.hptr_d); (void) cudaFree(p.plan_ptr_d); (void) cudaFree(p.plan_w_d);
+    (void) cudaFree(p.plan_id_d); (void) cudaFree(p.peer_ptr_d); (void) cudaFree(p.peer_w_d); (void) cudaFree(p.skip_d);
+    (void) cudaFree(p.seq_d); (void) cudaFree(p.diag_d);
+    if (p.err_h != nullptr) (void) cudaFreeHost(p.err_h);
+    if (p.mb_h != nullptr) (void) cudaFreeHost(p.mb_h);
+    (void) cudaStreamDestroy(p.lead_s); (void) cudaStreamDestroy(p.peer_s);
+}
+
+/// One case: `helper_mask` bit t set = the helper owns token t's experts (its answer is published), clear = the
+/// route flags that token with kSeqNoAddBit and the helper writes no part.  `rows` picks the arm.  0 passed, 1
+/// failed, 77 the device was not ours to hold.
+int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
+    // token t's experts are in the lead's table when its bit is clear (pne == 0), in the helper's when set
+    std::vector<unsigned long long> tab((size_t) g_layers * NE, 0x1000ull);
+    for (int l = 0; l < g_layers; ++l)
+        for (int t = 0; t < kT; ++t)
+            if ((helper_mask & (1 << t)) != 0)
+                for (int j = 0; j < K; ++j) tab[(size_t) l * NE + (t * K + j) % NE] = 0ull;
+    CK(cudaMemcpy(p.tab_d, tab.data(), tab.size() * sizeof(unsigned long long), cudaMemcpyHostToDevice));
+    // (the lanes run on non-blocking streams: the legacy stream orders nothing against them, so these resets
+    //  go on the lead's own stream or they can land on top of the case's first route)
+    CK(cudaMemsetAsync(p.out_d, 0, (size_t) kT * E * sizeof(float), p.lead_s));
+    CK(cudaMemsetAsync(p.diag_d, 0, (size_t) kT * 16 * sizeof(unsigned int), p.lead_s));
+    CK(cudaMemsetAsync(p.seq_d, 0, (size_t) kT * sizeof(unsigned int), p.lead_s));
+    *p.err_h = 0;
+    for (int t = 0; t < kT; ++t)
+        for (int i = 0; i < E; ++i) p.mb_h->ans[t].part[i] = kPoison;   // never written: never added
+
+    const int xq_bytes = (E / 32) * 36;
+    const auto started = std::chrono::steady_clock::now();
+    for (int it = 0; it < g_iters; ++it) {
+        const uint32_t base = p.seq_h + 1u;
+        p.seq_h += (uint32_t) (g_layers * kT);
+        mb::launch_set_base(p.peer_base_d, base, p.peer_s);
+        CK(cudaGraphLaunch(p.helper, p.peer_s));
+        mb::launch_set_base(p.lead_base_d, base, p.lead_s);
+        for (int l = 0; l < g_layers; ++l) {
+            mb::PeerRouteArgs pa{};
+            pa.mb_lead = p.mb_d;
+            pa.base_seq_d = p.lead_base_d;
+            pa.layer = l;
+            pa.layer_idx = l;
+            pa.T = kT;
+            pa.n_expert = NE;
+            pa.k = K;
+            pa.n_embd = E;
+            pa.norm_w = 1;
+            pa.norm_hf = 1;
+            pa.w_scale = 1.0f;
+            pa.logits = p.logits_d;
+            pa.xq = p.xq_d;
+            pa.xq_bytes = xq_bytes;
+            pa.tab = p.tab_d;
+            pa.helper_ptr = p.hptr_d;
+            pa.plan_ptr = p.plan_ptr_d;
+            pa.plan_w = p.plan_w_d;
+            pa.plan_id = p.plan_id_d;
+            for (int t = 0; t < kT; ++t) pa.cpu_seq[t] = p.seq_d + t;
+            pa.route_error = p.err_h;
+            mb::launch_peer_route(pa, p.lead_s);
+            gf::MoeDev tok[kT];
+            gf::CpuWaitRows cw{};
+            for (int t = 0; t < kT; ++t) {
+                tok[t] = gf::MoeDev{};
+                tok[t].cpu_seq = p.seq_d + t;
+                tok[t].cpu_ans = &p.mb_d->ans[t];
+                tok[t].wait_diag = p.diag_d + t * 16;
+                cw.seq[t] = tok[t].cpu_seq;
+                cw.ans[t] = tok[t].cpu_ans;
+                cw.out[t] = p.out_d + (size_t) t * E;
+            }
+            if (rows) glm_win_wait_group(cw, kT, E, true, p.lead_s);
+            else for (int t = 0; t < kT; ++t) glm_win_wait_token(tok[t], p.out_d + (size_t) t * E, E, true, p.lead_s);
+        }
+        if (it == 0 && helper_mask != 0) {   // (the first iteration is over: both streams reached their end)
+            // skip_d reads 1 both when the helper gave up and when it genuinely had nothing to do, so only a case
+            // whose tokens DO have helper experts can tell the two apart - which is why the answered cases run first
+            CK(cudaStreamSynchronize(p.lead_s));
+            CK(cudaStreamSynchronize(p.peer_s));
+            int skipped = 0;
+            CK(cudaMemcpy(&skipped, p.skip_d, sizeof(skipped), cudaMemcpyDeviceToHost));
+            if (skipped != 0) {
+                std::fprintf(stderr,
+                             "SKIP: %s - the helper lane gave up waiting its route: another process had this GPU, "
+                             "so the two lanes lost their lockstep and this run says nothing about the readers\n",
+                             name);
+                return 77;
+            }
+        }
+    }
+    CK(cudaStreamSynchronize(p.lead_s));
+    CK(cudaStreamSynchronize(p.peer_s));
+    // the whole case's GPU work: a wait that read its seq word unmasked spent ~30 s of it
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+
+    std::vector<float> got((size_t) kT * E);
+    CK(cudaMemcpy(got.data(), p.out_d, got.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    std::vector<unsigned int> diag((size_t) kT * 16);
+    CK(cudaMemcpy(diag.data(), p.diag_d, diag.size() * sizeof(unsigned int), cudaMemcpyDeviceToHost));
+
+    // every layer of every iteration adds its own value: (t + 1) * (2^g_layers - 1), a helper token at all
+    float want[kT] = {};
+    const float layers_bits = (float) ((1 << g_layers) - 1);
+    for (int t = 0; t < kT; ++t)
+        want[t] = (helper_mask & (1 << t)) != 0 ? (float) g_iters * (float) (t + 1) * layers_bits : 0.0f;
+    int bad = 0;
+    for (int t = 0; t < kT; ++t) {
+        for (int i = 0; i < E; ++i) {
+            const float v = got[(size_t) t * E + i];
+            if (std::fabs(v - want[t]) > 1e-4f) {
+                if (bad < 3)
+                    std::fprintf(stderr, "MISMATCH %s: token %d row %d got %.4f want %.4f\n", name, t, i, v, want[t]);
+                ++bad;
+            }
+        }
+        if (diag[t * 16] != 0u) {   // a wait that gave up: kind 2 = the CPU-lane answer never matched
+            std::fprintf(stderr, "GAVE UP %s: token %d kind %u need %u saw %u\n", name, t, diag[t * 16 + 1],
+                         diag[t * 16 + 2], diag[t * 16 + 3]);
+            ++bad;
+        }
+    }
+    std::printf("%-34s %-7s mask=0x%x adds=%d bad=%d %.1f ms\n", name, rows ? "rows" : "scalar", helper_mask,
+                g_layers * g_iters, bad, ms);
+    if (bad != 0) {   // the protocol's own words: what each token waited for, what answered it, which layers landed
+        unsigned int seq_after[kT] = {};
+        CK(cudaMemcpy(seq_after, p.seq_d, sizeof(seq_after), cudaMemcpyDeviceToHost));
+        std::fprintf(stderr, "FAIL: %s (%d) - route_error=%d, layers %d x %d iterations, want %s\n", name, bad,
+                     *p.err_h, g_layers, g_iters, helper_mask == 0 ? "no add" : "every layer's answer");
+        for (int t = 0; t < kT; ++t) {
+            const int landed = (helper_mask & (1 << t)) != 0 && want[t] > 0.0f
+                                   ? (int) lroundf(got[(size_t) t * E] / ((float) g_iters * (float) (t + 1)))
+                                   : -1;   // -1: nothing expected from the helper for this token
+            std::fprintf(stderr, "  token %d: seq=%08x ack=%08x sum=%.4f layers landed=%04x\n", t, seq_after[t],
+                         (unsigned) p.mb_h->ans[t].seq, got[(size_t) t * E], landed);
+        }
+    }
+    return bad == 0 ? 0 : 1;
+}
+
+/// No peer: the host CPU lane's own answer through the same dispatch, and the two answers that must not be
+/// waited for at all (a seq word 0, a null seq slot).  The generic readers' behaviour, unchanged.
+int run_cpu_lane(bool rows) {
+    const char* name = rows ? "cpu-lane/rows" : "cpu-lane/scalar";
+    float* out_d = nullptr;
+    unsigned int* seq_d = nullptr;
+    gf::CpuAnswer* ans_h = nullptr;
+    gf::CpuAnswer* ans_d = nullptr;
+    CK(cudaMalloc(&out_d, (size_t) kT * E * sizeof(float)));
+    CK(cudaMalloc(&seq_d, (size_t) kT * sizeof(unsigned int)));
+    if (cudaHostAlloc((void**) &ans_h, (size_t) kT * sizeof(gf::CpuAnswer),
+                      cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
+        std::fprintf(stderr, "cudaHostAlloc CpuAnswer failed\n");
+        return 1;
+    }
+    CK(cudaHostGetDevicePointer((void**) &ans_d, ans_h, 0));
+    CK(cudaMemset(out_d, 0, (size_t) kT * E * sizeof(float)));
+    // token kT-1: no answer this route (seq word 0); the others: seq 7, published by the host before the wait
+    const unsigned int seqv[kT] = {7u, 7u, 0u};
+    CK(cudaMemcpy(seq_d, seqv, sizeof(seqv), cudaMemcpyHostToDevice));
+    for (int t = 0; t < kT; ++t) {
+        for (int i = 0; i < E; ++i) ans_h[t].part[i] = (t == kT - 1) ? kPoison : 0.25f * (float) (t + 1);
+        ans_h[t].seq = seqv[t];   // published before the launch, as the CPU lane's answer host does
+    }
+
+    gf::MoeDev tok[kT];
+    gf::CpuWaitRows cw{};
+    for (int t = 0; t < kT; ++t) {
+        tok[t] = gf::MoeDev{};
+        tok[t].cpu_seq = seq_d + t;
+        tok[t].cpu_ans = &ans_d[t];
+        cw.seq[t] = tok[t].cpu_seq;
+        cw.ans[t] = tok[t].cpu_ans;
+        cw.out[t] = out_d + (size_t) t * E;
+    }
+    if (rows) glm_win_wait_group(cw, kT, E, false, nullptr);
+    else for (int t = 0; t < kT; ++t) glm_win_wait_token(tok[t], out_d + (size_t) t * E, E, false, nullptr);
+    // a token with no seq word at all launches nothing (the HIP reader has no null check of its own)
+    gf::MoeDev none = gf::MoeDev{};
+    none.cpu_ans = &ans_d[0];
+    glm_win_wait_token(none, out_d, E, true, nullptr);
+    glm_win_wait_token(none, out_d, E, false, nullptr);
+    CK(cudaGetLastError());
+    CK(cudaStreamSynchronize(nullptr));
+
+    std::vector<float> got((size_t) kT * E);
+    CK(cudaMemcpy(got.data(), out_d, got.size() * sizeof(float), cudaMemcpyDeviceToHost));
+    int bad = 0;
+    for (int t = 0; t < kT; ++t) {
+        const float want = (t == kT - 1) ? 0.0f : 0.25f * (float) (t + 1);
+        for (int i = 0; i < E; ++i) {
+            if (std::fabs(got[(size_t) t * E + i] - want) > 1e-4f) {
+                if (bad < 3)
+                    std::fprintf(stderr, "MISMATCH %s: token %d row %d got %.4f want %.4f\n", name, t, i,
+                                 got[(size_t) t * E + i], want);
+                ++bad;
+            }
+        }
+    }
+    std::printf("%-34s cpu lane adds=1 bad=%d\n", name, bad);
+    (void) cudaFree(out_d); (void) cudaFree(seq_d); (void) cudaFreeHost(ans_h);
+    return bad == 0 ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc > 1) g_layers = std::atoi(argv[1]);
+    if (argc > 2) g_iters = std::atoi(argv[2]);
+    if (g_layers < 1 || g_layers > 8 || g_iters < 1 || g_iters > 32) {
+        std::fprintf(stderr, "usage: %s [layers 1..8] [iterations 1..32]   (default 4 6)\n", argv[0]);
+        return 2;
+    }
+    if (check_rows_choice() != 0) return 1;
+    Peer p;
+    if (peer_open(p) != 0) return 1;
+    // the cases the helper has work for come first: they double as the proof that this run has the device to
+    // itself (see run_case), and only then the flagged one - a wrong reader turns that into a ~30 s stall a token,
+    // so a regression spends its time on the case that names the defect instead of on six of them
+#define CASE(mask, rows, label)                           \
+    do {                                                  \
+        const int rc_ = run_case(p, mask, rows, label);    \
+        if (rc_ == 77) return 77;                         \
+        if (rc_ != 0) return rc_;                         \
+    } while (0)
+    CASE((1 << kT) - 1, false, "peer/answer-adds/scalar");
+    CASE((1 << kT) - 1, true, "peer/answer-adds/rows");
+    CASE(1 << 1, false, "peer/mixed-tokens/scalar");
+    CASE(1 << 1, true, "peer/mixed-tokens/rows");
+    CASE(0, false, "peer/flagged-no-add/scalar");
+    CASE(0, true, "peer/flagged-no-add/rows");
+#undef CASE
+    peer_close(p);
+    if (run_cpu_lane(false) != 0) return 1;
+    if (run_cpu_lane(true) != 0) return 1;
+    if (g_fails != 0) return 1;
+    std::printf("ALL GLM WINDOW LANE-WAIT TESTS PASSED\n");
+    return 0;
+}
