@@ -54,6 +54,10 @@ prevent.  Anything exported in the process environment still beats the config fi
 
 Every write keeps a timestamped backup beside the config (`.bak-route-*`, the five newest), writes through a
 temporary file in the same directory, and refuses a file that does not parse as a Kestrel config first.
+
+`check` certifies the **file**, not the moment: a value that only the process environment carries is one start,
+not a configured machine, and the config itself must pin the requested profile before persistence is certified.
+`show` is what reports what a server-launched or shell-started engine would use right now, export included.
 """
 
 import argparse
@@ -302,6 +306,8 @@ def cmd_show(args):
     label = spec["label"] + (" — uncertifiable while an approximation is on, see below" if eff["approx"] else "")
     print("%s" % path)
     print("  profile             %s (%s)" % (eff["profile"] or "none of quality/turbo", label))
+    if eff["config_env"] is None and eff["effective"] is not None:
+        print("  persistence         not configured: the current value comes from the shell only")
     print("  %s" % ENV_KEY)
     print("    process environment %s" % (eff["process_env"] if eff["process_env"] is not None else "unset"))
     print("    config env          %s" % (eff["config_env"] if eff["config_env"] is not None else "unset (engine default)"))
@@ -389,8 +395,10 @@ def cmd_set(args):
 
 
 def cmd_check(args):
-    """Every way a config fails to pin a profile is reported, not just the first: an operator fixing this should not
-    have to run it four times to find out the Reset would undo it."""
+    """Certifies persistence, not the moment: every way a config fails to pin a profile in the file itself is
+    reported, not just the first, so an operator fixing this should not have to run it four times to find out the
+    Reset would undo it.  A value the process environment happens to carry is a start, not a configuration; `show`
+    is the command for what the next engine would actually use."""
     path, cfg = read_config(args.config)
     eff = effective(path, cfg)
     want = PROFILES[args.profile]["RESIDENT_TOPK"]
@@ -399,6 +407,10 @@ def cmd_check(args):
               "profile" % (path, ENV_KEY))
         return 1
     problems = []
+    if eff["config_env"] is None:
+        problems.append("the config itself does not pin %s: the effective %s=%s comes from the shell environment "
+                        "only, which is one start and not a configured machine — write it with `set`"
+                        % (ENV_KEY, ENV_KEY, eff["effective"]))
     if eff["effective"] != want:
         problems.append("effective %s=%s, wanted %s (profile %s)" % (ENV_KEY, eff["effective"], want, args.profile))
     if eff["conflict"]:

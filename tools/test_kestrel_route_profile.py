@@ -352,5 +352,66 @@ class RouteApproximations(unittest.TestCase):
         self.assertIn("uncertifiable", out)
 
 
+class PersistentPinning(unittest.TestCase):
+    """`check` certifies the file, `show` reports the moment.  The independently reproduced edge: a config with
+    an empty env and MAYA_GLM_RESIDENT_TOPK=0 exported in the shell passed `check --profile quality` — a value
+    that dies with the shell was certified as the machine's configuration."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="route-persist-"))
+        self.cfg = self.dir / "maya.json"
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def write(self, cfg):
+        self.cfg.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+
+    def test_a_shell_only_value_no_longer_certifies_quality(self):
+        self.write({"model": "GLM", "context": 262144, "env": {}})
+        code, out = run("check", "--config", self.cfg, "--profile", "quality",
+                        env={"MAYA_GLM_RESIDENT_TOPK": "0", "PATH": os.environ["PATH"]})
+        self.assertEqual(code, 1, "a shell export alone certified the machine\n" + out)
+        self.assertIn("does not pin", out)
+        self.assertIn("shell environment", out)
+
+    def test_a_shell_only_value_no_longer_certifies_turbo_either(self):
+        self.write({"model": "GLM", "context": 262144, "env": {}})
+        code, out = run("check", "--config", self.cfg, "--profile", "turbo",
+                        env={"MAYA_GLM_RESIDENT_TOPK": "4", "PATH": os.environ["PATH"]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("does not pin", out)
+
+    def test_the_snapshot_alone_does_not_certify_either(self):
+        # the installer snapshot is what a Reset restores INTO the config; it is not what the engine starts with
+        self.write({"model": "GLM", "context": 262144, "env": {},
+                    "installer": {"as_set_up": {"env": {"MAYA_GLM_RESIDENT_TOPK": "0"}}}})
+        code, out = run("check", "--config", self.cfg, "--profile", "quality",
+                        env={"MAYA_GLM_RESIDENT_TOPK": "0", "PATH": os.environ["PATH"]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("does not pin", out)
+
+    def test_a_pinned_config_with_a_matching_export_still_passes(self):
+        # the fix must not over-tighten: the file pins it, the export merely agrees
+        self.write({"model": "GLM", "context": 262144, "env": {"MAYA_GLM_RESIDENT_TOPK": "0"}})
+        code, out = run("check", "--config", self.cfg, "--profile", "quality",
+                        env={"MAYA_GLM_RESIDENT_TOPK": "0", "PATH": os.environ["PATH"]})
+        self.assertEqual(code, 0, out)
+
+    def test_nothing_set_anywhere_keeps_its_own_message(self):
+        self.write({"model": "GLM", "context": 262144, "env": {}})
+        code, out = run("check", "--config", self.cfg, "--profile", "quality",
+                        env={"PATH": os.environ["PATH"]})
+        self.assertEqual(code, 1, out)
+        self.assertIn("set nowhere", out)
+
+    def test_show_calls_a_shell_only_value_not_configured(self):
+        self.write({"model": "GLM", "context": 262144, "env": {}})
+        code, out = run("show", "--config", self.cfg,
+                        env={"MAYA_GLM_RESIDENT_TOPK": "0", "PATH": os.environ["PATH"]})
+        self.assertEqual(code, 0, out)
+        self.assertIn("comes from the shell only", out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
