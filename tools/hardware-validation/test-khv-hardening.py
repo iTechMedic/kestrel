@@ -23,6 +23,7 @@ rather than ride it.
 
 import importlib.util
 import json
+import os
 import shutil
 import tempfile
 import unittest
@@ -140,6 +141,120 @@ class FailClosedDetection(unittest.TestCase):
         with self.assertRaises(SystemExit) as got:
             RUN.guard_no_live_engine(proc=table)
         self.assertIn("already running", str(got.exception))
+
+
+class AbbaLauncher(unittest.TestCase):
+    """The real `khv-scored-abba.sh` against the real directory guard, with a stubbed engine runner.
+
+    The merge blocker was an interaction no single-tool test could see: `tee "$out/runner.log"` opened
+    its file inside the start directory before the runner executed - so a fresh start refused its own
+    log, and a re-run truncated the earlier start's log before being refused.  The stub below is a
+    runner only in the parts the driver touches: it calls the real `fresh_start_dir()` first, exactly
+    as `khv-scored-run.py` does, then answers (or fails) on command via the environment.
+    """
+
+    STUB = '''#!/usr/bin/env python3
+import importlib.util, json, os, sys
+def flag(name):
+    return sys.argv[sys.argv.index(name) + 1]
+here = %r
+spec = importlib.util.spec_from_file_location("stub_run", os.path.join(here, "khv-scored-run.py"))
+R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)
+out = flag("--out")
+R.fresh_start_dir(out)                       # the real guard: a tee-written log inside $out fails the run
+print("STUBRUN arm=%%s index=%%s" %% (flag("--arm"), flag("--start-index")))
+if os.environ.get("STUB_FAIL"):
+    sys.stderr.write("STUBFAIL boom\\n")
+    sys.exit(3)
+with open(os.path.join(out, "answers.jsonl"), "w") as f:
+    f.write(json.dumps({"id": "code-a01", "arm": flag("--arm"),
+                        "start_index": int(flag("--start-index")), "answer": "def slugify"}) + "\\n")
+with open(os.path.join(out, "start-summary.json"), "w") as f:
+    json.dump({"arm": flag("--arm"), "start_index": int(flag("--start-index")),
+               "identity": {"sha256": "a" * 64, "exe": "maya"}, "answered": 1, "corpus_items": 1,
+               "total_s": 1, "load_s": 1,
+               "arm_settings": {"MAYA_GLM_RESIDENT_TOPK": "4", "MAYA_GLM_P2P": "0"}}, f)
+print("STUBDONE")
+'''
+
+    @classmethod
+    def setUpClass(cls):
+        import hashlib
+        if not shutil.which("sha256sum"):
+            raise unittest.SkipTest("khv-scored-abba.sh requires sha256sum")
+        cls.sha = hashlib.sha256(b"\x7fELF stub").hexdigest()
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="khv-harden-abba-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        (self.tmp / "tree" / "build-hip").mkdir(parents=True)
+        binary = self.tmp / "tree" / "build-hip" / "maya"
+        binary.write_bytes(b"\x7fELF stub")
+        binary.chmod(0o755)
+        stub = self.tmp / "stub-python3"
+        stub.write_text(self.STUB % str(HERE), encoding="utf-8")
+        stub.chmod(0o755)
+        self.table = self.tmp / "proc"
+        fake_table(self.table, [])            # readable, empty: the preflight must see a free machine
+        self.runs = self.tmp / "runs"
+        self.env = dict(os.environ, TREE=str(self.tmp / "tree"),
+                        CFG=str(self.tmp / "tree" / "cfg.json"), PY=str(stub), RUNS=str(self.runs),
+                        CORPUS=str(CORPUS.CORPUS), EXPECT_SHA=self.sha, PROC=str(self.table), LIMIT="6")
+
+    def abba(self, order, extra_env=None):
+        import subprocess
+        env = dict(self.env, ORDER=order)
+        env.update(extra_env or {})
+        return subprocess.run(["bash", str(HERE / "khv-scored-abba.sh")], env=env,
+                              capture_output=True, text=True, timeout=120)
+
+    def test_fresh_start_passes_the_guard_and_the_log_lands_inside_afterwards(self):
+        # pre-fix this is where the blocker bit: tee had created runner.log inside $out before the
+        # runner's fresh_start_dir() ran, and the start refused itself
+        r = self.abba("turbo:1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self.runs / "turbo1"
+        self.assertTrue((out / "answers.jsonl").exists())
+        log = (out / "runner.log").read_text(encoding="utf-8")
+        self.assertIn("STUBRUN arm=turbo index=1", log)
+        self.assertIn("STUBDONE", log)
+        leftovers = [p.name for p in self.runs.iterdir() if p.name.startswith(".runner-")]
+        self.assertEqual(leftovers, [])       # the outside log was moved in, not leaked
+
+    def test_existing_evidence_is_refused_and_no_log_is_truncated(self):
+        self.assertEqual(self.abba("turbo:1").returncode, 0)
+        log = self.runs / "turbo1" / "runner.log"
+        before = log.read_bytes()
+        r = self.abba("turbo:1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("already exists", r.stderr)
+        self.assertEqual(log.read_bytes(), before)   # pre-fix: tee truncated this before the refusal
+        self.assertIn("STUBDONE", before.decode(encoding="utf-8"))
+
+    def test_competing_drivers_cannot_both_claim_a_start(self):
+        (self.runs).mkdir(parents=True)
+        (self.runs / "turbo1").mkdir()       # another driver holds the claim (empty leftovers count)
+        r = self.abba("turbo:1")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("already exists", r.stderr)
+        self.assertEqual(list((self.runs / "turbo1").iterdir()), [])   # nothing written into the claim
+        # and truly simultaneously: exactly one of two racing drivers gets the directory
+        shutil.rmtree(self.runs)
+        import subprocess
+        procs = [subprocess.Popen(["bash", str(HERE / "khv-scored-abba.sh")], env=dict(self.env, ORDER="turbo:2"),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+        outs = [(p.wait(timeout=120), *p.communicate()) for p in procs]
+        refused = sum("already exists" in err for _, _, err in outs)
+        claimed = sum("STUBDONE" in out for _, out, _ in outs)
+        self.assertEqual((refused, claimed), (1, 1), outs)
+
+    def test_runner_failure_keeps_its_log_and_stops_the_order(self):
+        r = self.abba("turbo:1 nonturbo:2", extra_env={"STUB_FAIL": "1"})
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("start turbo/1 failed", r.stderr)
+        kept = (self.runs / "turbo1" / "runner.log").read_text(encoding="utf-8")
+        self.assertIn("STUBFAIL boom", kept)               # the log of a failed runner is evidence too
+        self.assertFalse((self.runs / "nonturbo2").exists())  # pipefail: a failing runner stops the driver
 
 
 class QualityFamilyGate(unittest.TestCase):

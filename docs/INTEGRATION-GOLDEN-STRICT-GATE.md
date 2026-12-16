@@ -33,7 +33,12 @@ touching the frozen branch or any collected evidence:
    directory that holds answers: appending a second engine process under one `--arm/--start-index`
    would combine independent starts under one identity, with a `start-summary.json` describing only
    the later process.  Existing evidence is never rewritten; recovery is a new `--out` (or a
-   deletion done by hand), and `khv-scored-abba.sh`'s resume guidance says the same.
+   deletion done by hand), and `khv-scored-abba.sh`'s resume guidance says the same.  A follow-up
+   review caught the driver itself violating the rule (`tee "$out/runner.log"` opened its file
+   inside the start directory before the runner ran, so fresh starts refused their own log and
+   re-runs truncated the previous one): the driver now claims each start directory with an atomic
+   `mkdir`, keeps the piped log outside that directory until the runner has finished - pass or
+   fail - and moves it in afterwards; `pipefail` still propagates a failing runner.
 2. **Live-engine detection is fail-closed everywhere and runs at the fork.**  The standalone runner
    had none, the ABBA preflight used `pgrep -f` (missing binary or unmatched command line looked
    like an empty machine), and `khv-prod-stability.sh` passed a stage when the process table could
@@ -51,7 +56,9 @@ The manifest hashed the runner, so the corpus froze forward as **`scored-2`** (`
 `RULES.md`/`items.jsonl`/`answers.jsonl` byte-identical to `scored-1`, scorer and sandbox tools
 untouched, `scored-1` frozen manifest and baseline archived unchanged and honoured through the
 manifest's `compatible` chain — `RULES-AMENDMENTS.md` carries the full statement.  CPU tests:
-`test-khv-hardening.py`.
+`test-khv-hardening.py` (27), including the ABBA launcher driven against the real directory guard
+with a stubbed engine: fresh claim, existing evidence untouched, competing drivers, and a failing
+runner whose log survives while the order stops.
 
 ## Divergences from the frozen branch (fixes found after the freeze)
 

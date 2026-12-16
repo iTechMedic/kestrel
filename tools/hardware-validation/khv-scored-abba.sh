@@ -20,7 +20,9 @@
 #     MAYA_GLM_P2P=0, and refuses an undeclared change.
 #
 # Nothing here edits production state.  Evidence lands in runs/ next to this script: one directory per start
-# (engine.log, answers.jsonl, start-summary.json) plus report.md and this driver's own log.
+# (engine.log, answers.jsonl, start-summary.json, and the runner's console log as runner.log - carried in only
+# once that runner has finished, so no log is ever written into a directory the runner has not yet claimed),
+# plus report.md and this driver's own log.
 set -euo pipefail
 
 HARNESS=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -64,22 +66,38 @@ log "order  $ORDER${LIMIT:+ (limit $LIMIT per start)}"
 
 EXTRA=()
 [ "$LIMIT" != "0" ] && EXTRA=(--limit "$LIMIT")
+mkdir -p "$RUNS"
+trap 'rm -f "$RUNS"/.runner-*.log.$$' EXIT   # a driver killed mid-pipeline leaves no orphan log behind (mv'd logs are gone, rm -f says nothing)
 
 for spec in $ORDER; do
   arm=${spec%%:*}; index=${spec##*:}
   case "$arm" in turbo | nonturbo) ;; *) die "unknown arm '$arm' (turbo or nonturbo)" ;; esac
   out="$RUNS/$arm$index"
-  mkdir -p "$out"
+  # Claim the directory for this one engine start before any process or file enters it: mkdir without -p is
+  # atomic and fails on an existing name, so two competing drivers cannot both take it, and a directory with
+  # an earlier start's evidence - empty leftovers included - is never entered at all.  (The runner repeats
+  # fresh_start_dir() inside; the claim has to precede even a log, which is exactly what tee below must not
+  # do into $out.)
+  if ! mkdir "$out" 2>/dev/null; then
+    die "$out already exists: one directory is one engine start, and evidence is never continued into.  \
+Recover with fresh evidence: the whole ORDER under RUNS=<new dir>, or the missing starts at unused indices."
+  fi
   log "start $arm/$index -> $out"
   start=$(date +%s)
-  if ! "$PY" "$HARNESS/khv-scored-run.py" --tree "$TREE" --config "$CFG" --corpus "$CORPUS" \
-       --arm "$arm" --start-index "$index" --out "$out" --expect-sha "$EXPECT_SHA" "${EXTRA[@]}" \
-       2>&1 | tee "$out/runner.log"; then
+  # tee must not create, or truncate, anything inside $out: the log lives outside until the runner has run -
+  # pass or fail - and is moved in afterwards, beside the evidence it describes, into a directory only this
+  # driver holds.  pipefail still propagates a failing runner through a succeeding tee.
+  runnerlog="$RUNS/.runner-$arm$index.log.$$"
+  if ! { "$PY" "$HARNESS/khv-scored-run.py" --tree "$TREE" --config "$CFG" --corpus "$CORPUS" \
+         --arm "$arm" --start-index "$index" --out "$out" --expect-sha "$EXPECT_SHA" "${EXTRA[@]}" \
+         2>&1 | tee "$runnerlog"; }; then
+    mv "$runnerlog" "$out/runner.log"
     die "start $arm/$index failed (see $out/runner.log): stopping without running the rest, because a half ABBA answers\
  nothing.  The answers already collected stay untouched and are NOT resumed - the runner refuses to append a second\
  engine process under one start identity.  Continue with fresh evidence: re-run the whole ORDER with RUNS=<new dir>,\
  or the missing starts at unused indices."
   fi
+  mv "$runnerlog" "$out/runner.log"
   python3 - "$out/start-summary.json" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
