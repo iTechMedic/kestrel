@@ -1,0 +1,38 @@
+{
+ "corpus_manifest": "502f1313ecbb646e35746ce9edec8f19b3c36b0a27313678c0f258639cefb5d2",
+ "created": "2026-12-16 04:04:56",
+ "ids": [
+  "code-a12",
+  "code-a22",
+  "code-b40",
+  "code-b43",
+  "ext-01",
+  "ext-15",
+  "ext-17",
+  "ins-03",
+  "ins-12",
+  "ins-22",
+  "rsn-01",
+  "rsn-27"
+ ],
+ "ids_sha256": "ec330011a750155debb16d0604c2ae822aba1b565f42a4e0a00c795a1a1f8a68",
+ "order": "the frozen subset order, so request positions stay comparable with the 40-item run",
+ "parent_pair": "runs-quality-subset/nonturbo1 vs nonturbo2 (2026-12-15 rollout), controls also matched against runs/abba/nonturbo2",
+ "selection": {
+  "code-a12": "verdict-flip",
+  "code-a22": "control-stable",
+  "code-b40": "text-only-deep",
+  "code-b43": "text-only-shallow",
+  "ext-01": "control-stable",
+  "ext-15": "verdict-flip",
+  "ext-17": "verdict-flip",
+  "ins-03": "text-only-mid",
+  "ins-12": "verdict-flip",
+  "ins-22": "control-stable",
+  "rsn-01": "text-first-token",
+  "rsn-27": "control-stable"
+ },
+ "subset_ids_sha256": "924eda9bc9e281dc120515e281fa48553eebf2e9316a919682cd137c849145c1",
+ "subset_manifest": "f22f24e444b643e83defe5108232e1ca90ecbc3a23179f82c6d7ae1f97095ac3",
+ "version": "probe-restart-12"
+}
