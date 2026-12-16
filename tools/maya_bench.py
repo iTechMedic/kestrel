@@ -539,74 +539,113 @@ def prompt_text_files(names) -> list:
     return [n for n in names if n == "README.md"] + pick("docs/") + pick("bench/results/")
 
 
-def input_hashes(chats, prompts, warm) -> dict:
-    """{request name (run_session's): a hash of its input tokens} - two runs asked the same thing when these are
-    equal (the 2K / 8K prompts are cut from the docs, which change)."""
-    h = lambda ids: hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()[:16]  # noqa: E731
-    out = {"warm-up": h(warm)}
-    out.update({f"decode {i + 1}": h(ids) for i, ids in enumerate(chats)})
-    out.update({f"prompt {n // 1024}K #{k + 1}": h(ids) for n, slices in prompts.items()
+def input_ids(chats, prompts, warm) -> dict:
+    """{request name (run_session's): the token ids it sends} - one place says what a run asks for."""
+    out = {"warm-up": warm}
+    out.update({f"decode {i + 1}": ids for i, ids in enumerate(chats)})
+    out.update({f"prompt {n // 1024}K #{k + 1}": ids for n, slices in prompts.items()
                 for k, ids in enumerate(slices)})
     return out
+
+
+def input_hashes(chats, prompts, warm) -> dict:
+    """{request name: a hash of its input tokens} - two runs asked the same thing when these are equal (the 2K / 8K
+    prompts are cut from the docs, which change)."""
+    h = lambda ids: hashlib.sha256(",".join(map(str, ids)).encode()).hexdigest()[:16]  # noqa: E731
+    return {k: h(ids) for k, ids in input_ids(chats, prompts, warm).items()}
+
+
+def input_counts(chats, prompts, warm) -> dict:
+    """{request name: the prompt tokens it sends} - what a hash of the ids leaves out: a prompt rebuilt to another
+    length is another request, and two runs then disagree about what the model was asked to read."""
+    return {k: len(ids) for k, ids in input_ids(chats, prompts, warm).items()}
 
 
 # ------------------------------------------------------------------------------------------------ layout fingerprint
 KEEP_DIR = ".bench-logs"      # each round's engine log: <side>-r<N>.log - only this run's, emptied at the next run
 _DEV = r"((?:CUDA|HIP)\d+)"
 _INFO_KEYS = ("engine_kind", "vram_slots", "ram_slots", "mtp", "dflash")
+# the pool line, as the engine prints it (glm_fast_path.cu): the draft layer's count and the part's slot total are
+# there or not depending on the model, so both are optional; the "complete" tail says the pool holds every expert
+_POOL = re.compile(r"glm fast: " + _DEV + r" layers \[(\d+),(\d+)\) expert pool ([\d.]+) GB, ([\d-]+) slots/layer"
+                   r"(?:, the draft layer (\d+))?(?: \((\d+) total\))?(?: - complete: (.+))?")
 
 
-def layout_facts(lines, drafting: str = "") -> dict:
-    """{fact: text} - what an engine log states that decides placement and speed: the GPUs used, the layer split, the
-    expert slots a layer, the RAM tier, the CPU lane (its mode, where its times come from, what it takes), what was
-    loaded and the VRAM left, the drafting.  Times of the start itself (warm-up seconds ...) are not in it."""
-    f, gpus = {}, set()
-    pool, tier, free, warm, lane = {}, {}, {}, {}, {}
+def placement(lines) -> dict:
+    """What an engine log states about placement, as data instead of as a line: {"log": the facts stated as one value
+    (its "GPUs", "engine", "split", "lane pool", "lane times"), in the order the log gave them} and {"devices":
+    {device: the facts stated about that device - the layers it holds, its pool's slots a layer (min-max, the draft
+    layer's count where this part holds one, the part's slot total), its RAM tier's slots, the experts its warm-up
+    loaded, what its CPU lane took}}.  A device's "expert pool GB" and "RAM tier GB" are the caps the run asked for
+    and "VRAM free MiB" what the box had at load: those explain a placement, they are not the placement a run has to
+    reproduce.  A fact the log does not state is absent, never guessed."""
+    log, devices, gpus = {}, {}, set()
+
+    def part(dev: str) -> dict:
+        return devices.setdefault(dev, {})
+
     for x in lines:
         x = x.strip()
         m = re.match(r"glm split(?: auto)?: (layers .+?)(?: - | \(|$)", x)
         if m:
-            f["split"] = m.group(1).removeprefix("layers ")
+            log["split"] = m.group(1).removeprefix("layers ")
             gpus.update(re.findall(_DEV, x))
         m = re.match(r"layer split across GPUs (.+)$", x) or re.match(r"\[maya\] layer split across GPUs (.+)$", x)
         if m:
-            f.setdefault("split", m.group(1))
-        m = re.match(r"glm fast: " + _DEV + r" layers \[(\d+),(\d+)\) expert pool [\d.]+ GB, ([\d-]+) slots/layer", x)
+            log.setdefault("split", m.group(1))
+        m = _POOL.match(x)
         if m:
-            pool[m.group(1)] = f"{m.group(4)}"
+            d = part(m.group(1))
+            d["layers"], d["slots a layer"], d["expert pool GB"] = f"[{m.group(2)},{m.group(3)})", m.group(5), m.group(4)
+            if m.group(6):
+                d["draft layer"] = m.group(6)
+            if m.group(7):
+                d["pool slots"] = m.group(7)
+            if m.group(8):
+                d["complete pool"] = m.group(8).strip()
             gpus.add(m.group(1))
-        m = re.match(r"glm fast: " + _DEV + r" RAM tier [\d.]+ GB pinned, (\d+) slots", x)
+        m = re.match(r"glm fast: " + _DEV + r" RAM tier ([\d.]+) GB pinned, (\d+) slots", x)
         if m:
-            tier[m.group(1)] = m.group(2)
+            part(m.group(1)).update({"RAM tier GB": m.group(2), "RAM-tier slots": m.group(3)})
         m = re.match(r"glm fast: " + _DEV + r" tiers warm: (\d+) experts", x)
         if m:
-            warm[m.group(1)] = m.group(2)
+            part(m.group(1))["warmed experts"] = m.group(2)
         m = re.match(r"(?:maya serve|glm fast): " + _DEV + r": (\d+) MiB of VRAM free", x)
         if m:
-            free[m.group(1)] = m.group(2)
+            part(m.group(1))["VRAM free MiB"] = m.group(2)
         m = re.match(r"glm fast: " + _DEV + r" CPU lane off: (.+)$", x)
         if m:
-            lane[m.group(1)] = "off"
+            part(m.group(1))["lane"] = "off"
         m = re.match(r"glm fast: " + _DEV + r" CPU lane: (\d+) threads.*takes ([\d ]+)$", x)
         if m:
-            lane[m.group(1)] = f"{m.group(2)} threads, takes {m.group(3).strip()}"
+            part(m.group(1))["lane"] = f"{m.group(2)} threads, takes {m.group(3).strip()}"
         m = re.match(r"glm fast: " + _DEV + r" CPU lane: those times from .*\((not timed|timed[^)]*)\)", x)
         if m:
-            f["lane times"] = "read from the saved file" if "not" in m.group(2) else "timed at this start"
+            log["lane times"] = "read from the saved file" if "not" in m.group(2) else "timed at this start"
         m = re.match(r"glm tier: " + _DEV + r" CPU lane pool mode: (.+?) \(", x)
         if m:
-            f["lane pool"] = m.group(2)
+            log["lane pool"] = m.group(2)
         if x.startswith("INFO ") and "engine_kind=" in x:
             kv = dict(re.findall(r"(\w+)=(\S+)", x))
-            f["engine"] = " ".join(f"{k}={kv[k]}" for k in _INFO_KEYS if k in kv)
+            log["engine"] = " ".join(f"{k}={kv[k]}" for k in _INFO_KEYS if k in kv)
         m = re.match(r"VRAM dev=(\d+) ", x)
         if m:
             gpus.add("dev" + m.group(1))
     gpus = {g for g in gpus if not (g.startswith("dev") and any(h[-1] == g[3:] for h in gpus if h != g))}
     if gpus:
-        f = {"GPUs": ",".join(sorted(gpus))} | f
-    for k, d in (("slots a layer", pool), ("RAM-tier slots", tier), ("warmed experts", warm), ("lane", lane),
-                 ("VRAM free MiB", free)):
+        log = {"GPUs": ",".join(sorted(gpus))} | log
+    return {"log": log, "devices": devices}
+
+
+def layout_facts(lines, drafting: str = "") -> dict:
+    """{fact: text} - what an engine log states that decides placement and speed: the GPUs used, the layer split, the
+    expert slots a layer, the RAM tier, the CPU lane (its mode, where its times come from, what it takes), what was
+    loaded and the VRAM left, the drafting.  Times of the start itself (warm-up seconds ...) are not in it.
+    placement() reads the log; this is the same read, one line a start can print."""
+    p = placement(lines)
+    f = dict(p["log"])
+    for k in ("slots a layer", "RAM-tier slots", "warmed experts", "lane", "VRAM free MiB"):
+        d = {dev: v[k] for dev, v in p["devices"].items() if k in v}
         if d:
             f[k] = " / ".join(f"{a} {b}" for a, b in sorted(d.items()))
     if drafting:

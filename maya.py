@@ -9115,7 +9115,9 @@ def bench(cfg_path: Path, version: str, compare: str | None = None, rounds: int 
                 compare=compare or "", smoke=bool(smoke), inputs=MB.input_hashes(chats, prompts, warm),
                 choices=choices,
                 heads={k: tok.decode(v[:MB.HEAD_TOKENS]) for k, v in first.items()},
-                runs={k: [r["tokens"] for r in v] for k, v in runs.items()}, records=records)), encoding="utf-8")
+                runs={k: [r["tokens"] for r in v] for k, v in runs.items()},
+                placement={k: [MB.placement(r["engine_lines"]) for r in v] for k, v in runs.items()},
+                input_tokens=MB.input_counts(chats, prompts, warm), records=records)), encoding="utf-8")
     except RuntimeError as e:                    # (the engine stopped or refused, a build failed: said plainly)
         fail(str(e), "fix that, then run --bench again")
     finally:
