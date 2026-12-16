@@ -87,3 +87,30 @@ later verdicts.
 - Greedy output is repeatable within an engine start and not across starts at either profile;
   the association with per-tier expert counters stands, the cause is open (H4, see the frozen
   branch's evidence).
+
+## Close-out (2026-12-16): merge into the development line, hardware smoke
+
+`407c2a51` was reviewed and accepted; the hardware smoke test on **rig-01**
+(Linux Fedora 45, ROCm 10.1) **PASSED** with no release blockers:
+
+- harness staged from the exact commit (`git archive 407c2a51` → `rig-01:~/khval/integrate-407c2a51/`);
+  scored-2 manifest verified on the rig (`015d2904dd339bc7…`, frozen copy matched, scored-1 baseline in
+  the compatibility chain);
+- production idle, installed engine `/proc`-verified `c4834081b95a2459…e9f06f1b`, sandbox probe green
+  (every denial measured) before any inference;
+- one bounded start (`ORDER="nonturbo:1" LIMIT=6`, fresh evidence, 92 s of a 15-minute budget):
+  6/6 complete answers all `finish=stop`, effective environment pinned Quality (`RESIDENT_TOPK=0`,
+  no other approximation family key, `P2P=0`), `runner.log` and `start-summary.json` in the claimed
+  directory; evidence kept at **`rig-01:~/khval/smoke-407c2a51/`**;
+- scoring exercised separately on the collected items: 6/6 pass under RULES v2 with coding items
+  executed inside the measured sandbox;
+- a replayed command was refused at the directory claim with every artifact byte-identical, and the
+  production config, binary and run-script digests are unchanged afterwards.
+
+This branch (`integrate/golden-strict-final`) is that merge, taken in an isolated worktree
+(`~/code/kestrel-devmerge`) from the development-line tip
+`integrate/upstream-7feea0ab@c05e0199` with `--no-ff`: content-wise a fast-forward (zero conflicts,
+zero overlap with the main checkout's dirty paths).  Advancing `integrate/upstream-7feea0ab` itself is
+left as an explicit step because that branch is checked out by the dirty main worktree, and moving a
+branch out from under a dirty checkout would misrepresent its operator's 39 uncommitted entries.
+When ready, from a clean-enough main checkout: `git merge --ff-only integrate/golden-strict-final`.
