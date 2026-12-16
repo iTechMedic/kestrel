@@ -1,0 +1,31 @@
+{
+ "answers_file": "answers.jsonl",
+ "budgets": {
+  "coding": 640,
+  "extraction": 128,
+  "instruction": 320,
+  "reasoning": 384
+ },
+ "counts": {
+  "coding": 14,
+  "extraction": 6,
+  "instruction": 9,
+  "reasoning": 11
+ },
+ "created": "2026-12-16 03:29:42",
+ "files": {
+  "RULES.md": "a5879b25d0df046cc3834426f7c7468cf10ac3dae7ace3f84282d3f8828fc511",
+  "answers.jsonl": "9d7fa518470fdccb8ac508faabd4fdd87bd61caabba7dba6bb90ed4610a8cdc5",
+  "items.jsonl": "42995ae2d4f0c813879e6680ed38bb8889563e8a450f15447b457b7d0bd8e745"
+ },
+ "items": 40,
+ "items_file": "items.jsonl",
+ "manifest_sha256": "f22f24e444b643e83defe5108232e1ca90ecbc3a23179f82c6d7ae1f97095ac3",
+ "version": "scored-1-subset",
+ "wanted": {
+  "coding": 14,
+  "extraction": 6,
+  "instruction": 9,
+  "reasoning": 11
+ }
+}

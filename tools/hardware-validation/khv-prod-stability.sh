@@ -84,11 +84,14 @@
 # The instrument, and why there are two of them.  `GOLDEN=strict` (the default) runs this branch's golden tool: it
 # starts the bench, keeps the raw token artifact where it is told to, and refuses to call two runs compared unless they
 # were the same run in every way a report can read (same GPUs in order, one placement record per round, no undeclared
-# config difference).  That tool speaks a GEN line with request keys - `GEN 256 temperature=0 rid=0 <ids>` - and the
-# installed engine of 2026-12-11 does not: it loaded in 50 s, answered the first request with `ERR malformed GEN
-# line`, and the run stopped at its prime with the process identity already MATCHing the declared binary.  So an
-# installed build that predates the request-key protocol is measured with its own harness (`GOLDEN=legacy`): the
-# tree's bench runs with its tokens file named by this driver, and the tree's own golden tool is asked over that file
+# config difference).  Its GEN line carries request keys (`GEN 256 temperature=0 rid=0 <ids>`).  The failed prime of
+# 2026-12-15 - loaded in 50 s, `ERR malformed GEN line`, identity already MATCHing - was established later to be a
+# harness tree with no prompt text for --bench to cut from, not an engine refusing a protocol it never spoke (the
+# TEXT_SRC guard below refuses such a tree now, and run-prod-legacy.sh carries the corrected note); production's own
+# harness sends `rid=` and the installed engine answered it throughout the run of record.  `GOLDEN=legacy` remains
+# for an installed build that predates the request-key protocol outright, and because the run of record was made
+# with it: the tree's bench runs with its tokens file named by this driver, and the tree's own golden tool is asked
+# over that file
 # afterwards, on CPU.  What legacy mode therefore cannot say is what the strict gate adds: it compares answers, and
 # this driver's own record of each start's placement facts has to carry the "was it the same run" question - which it
 # does, from each stage's engine log, and is printed beside every verdict.

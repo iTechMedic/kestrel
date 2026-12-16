@@ -1,0 +1,36 @@
+{
+ "answers_file": "answers.jsonl",
+ "budgets": {
+  "coding": 640,
+  "extraction": 128,
+  "instruction": 320,
+  "reasoning": 384
+ },
+ "counts": {
+  "coding": 50,
+  "extraction": 20,
+  "instruction": 30,
+  "reasoning": 40
+ },
+ "created": "2026-12-15 20:45:06",
+ "files": {
+  "RULES.md": "a5879b25d0df046cc3834426f7c7468cf10ac3dae7ace3f84282d3f8828fc511",
+  "answers.jsonl": "3ed8df3db5f1d355c8e28ae98b1c1f81ca1b5afdd6216cc2553927144c060c1b",
+  "items.jsonl": "7cd70e61db9f96aa9c26a237fd4312a9264664a43a9f5fff1273534163fe4415",
+  "khv-scored-corpus.py": "1c3441d936e0154f58af2e0f82d715cdc9d51df040cdbc23ff365720ad501efc",
+  "khv-scored-report.py": "dae2418551ee97bca036507dc479b698642eb84bf9d9dfa90aac9ac2a1d14a00",
+  "khv-scored-run.py": "47c4715326b02fc70cecda6ecbdbabe85d7200f37eefff46b1ec25096d36e7c1",
+  "khv-scored-sandbox.py": "ca1e1ad5fc9f6344c3b2aaf5b6f3a02fe893ccee064ee55c0417d0a81189bca9",
+  "khv-scored-score.py": "b7f5d65ed8381bd9636f4a18c6a27e06be8cf688761b59e20b3e03f8fd3faff1"
+ },
+ "items": 140,
+ "items_file": "items.jsonl",
+ "manifest_sha256": "502f1313ecbb646e35746ce9edec8f19b3c36b0a27313678c0f258639cefb5d2",
+ "version": "scored-1",
+ "wanted": {
+  "coding": 50,
+  "extraction": 20,
+  "instruction": 30,
+  "reasoning": 40
+ }
+}

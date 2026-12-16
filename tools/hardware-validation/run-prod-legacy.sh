@@ -4,11 +4,15 @@
 # in the repo it sits beside its driver and resolves it by directory, so the run of record is reproducible from any
 # checkout.  Every path below is `$HOME`-relative or overridable; nothing names one machine.
 #
-# GOLDEN=legacy because the installed engine (c4834081b95a2459, built 2026-12-11) does not answer this branch's GEN
-# line: on 2026-12-15 15:16 it loaded in 50 s with the process identity already MATCHing and refused the first
-# benchmark request with `ERR malformed GEN line` (~/khval/prod-stab-1215-151508/prime/stage.log).  The tree below is
-# prod-1215 with its harness replaced by production's own (~/kestrel) and the branch's files kept under `.a-harness/`;
-# the binary is the installed one by symlink, `data/` and `tools/hip` a production snapshot.
+# GOLDEN=legacy is the instrument the run of record was made with.  The failed prime of 2026-12-15 15:16 (engine
+# loaded in 50 s, process identity already MATCHing, first benchmark request refused with `ERR malformed GEN line`,
+# ~/khval/prod-stab-1215-151508/prime/stage.log) was later established NOT to be the engine refusing a protocol: the
+# isolated harness tree had been built from the .py files alone, so --bench cut its prompt text out of README.md,
+# docs/*.md and bench/results/*.md that were not there and sent a request with no tokens.  The installed engine
+# answers the same GEN line with `rid=` from production's own harness (the run of record below proves it), and
+# khv-prod-stability.sh now refuses such a text-less tree before paying for a load (its TEXT_SRC guard).
+# The tree below is prod-1215 with its harness replaced by production's own (~/kestrel) and the branch's files kept
+# under `.a-harness/`; the binary is the installed one by symlink, `data/` and `tools/hip` a production snapshot.
 #
 # Run of record: ~/khval/prod-stab-1215-154243 - capture + 6 independent starts byte-identical, prime kept apart
 # because it placed differently and answered differently on 5 of 10 requests (HANDOFF, "Production stability
