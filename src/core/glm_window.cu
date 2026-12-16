@@ -18,6 +18,7 @@
 #include "maya/core/glm_model.hpp"
 #include "maya/kernels/exl3.hpp"
 #include "maya/core/glm_req_knobs.hpp"   // glm-dsa request knobs
+#include "maya/core/glm_win_wait.hpp"    // the lane waits' reader choice (peer mailbox / CPU lane)
 #include "maya/kernels/glm_fast.hpp"
 #if defined(MAYA_USE_HIP)
 #include "maya/kernels/glm_hip_hc.hpp"
@@ -909,15 +910,15 @@ bool Glm5Model::fast_moe_window(int il, int t0, int T, int part, int gid, std::s
         // an answer is 16 KB of host-mapped memory, which a kernel reads over the link - on a slow link (a V100 behind
         // USB4: ~40 us an answer) the tokens' reads then overlap instead of following each other.
         // MAYA_GLM_WIN_WAIT_ROWS=1 / 0: that launch with any lane / a launch a token, as before
-        static const int wait_rows_env = [] {
-            const char* v = getenv("MAYA_GLM_WIN_WAIT_ROWS");
-            return v == nullptr || v[0] == '\0' ? -1 : std::atoi(v) != 0 ? 1 : 0;
-        }();
+        static const int wait_rows_env = glm_win_wait_rows_env();
         const auto lane_wait = [&] {
-            const bool rows = (wait_rows_env >= 0 ? wait_rows_env == 1 : F->helper.pf_ready()) && T > 1 &&
-                              T <= gf::kMaxMvNt && md.cpu_seq != nullptr;
+            const bool rows = glm_win_wait_rows(wait_rows_env, F->helper.pf_ready(), T, md.cpu_seq != nullptr);
+            // a peer-mailbox group waits its answers the HIP way in either arm: the seq word of a token the helper
+            // had no expert for carries glm_hip_mb::kSeqNoAddBit, which the generic moe_cpu_wait readers never
+            // match against the helper's (plain-seq) ack - they stall out and add an answer that was never written
             if (!rows) {
-                for (int t = t0; t < t0 + T; ++t) gf::moe_cpu_wait(tok_dev(t), E, W.ffn + (size_t) t * E, s);
+                for (int t = t0; t < t0 + T; ++t)
+                    glm_win_wait_token(tok_dev(t), W.ffn + (size_t) t * E, E, W.peer_active, s);
                 return;
             }
             gf::CpuWaitRows cw;
@@ -927,12 +928,7 @@ bool Glm5Model::fast_moe_window(int il, int t0, int T, int part, int gid, std::s
                 cw.ans[t - t0] = mt.cpu_ans;
                 cw.out[t - t0] = W.ffn + (size_t) t * E;
             }
-#if defined(MAYA_USE_HIP)
-            if (W.peer_active)
-                maya::kernels::glm_hip_mb::launch_wait_add_rows(cw, T, E, s);
-            else
-#endif
-                gf::moe_cpu_wait_rows(cw, T, E, s);
+            glm_win_wait_group(cw, T, E, W.peer_active, s);
         };
         // this layer's scratch claims (word 1 stays sticky): all slots free, or the group's half (words 8 / 9 hold the
         // claim words that leave a group only its own slots free)
