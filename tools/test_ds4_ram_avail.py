@@ -23,6 +23,8 @@ FIXTURE = r'''
 #include <string>
 #include <unordered_map>
 
+#include "ds4_prompt_mem.hpp"
+
 std::unordered_map<std::string, std::string> files;
 std::string read_file(const std::string& path) {
     const auto it = files.find(path);
@@ -111,6 +113,55 @@ int main() {
     files.erase("/sys/class/drm/card1/device/mem_info_gtt_used");
     check("DS4_GPU_RECLAIM=0: not counted", 8 * GiB);
     unsetenv("DS4_GPU_RECLAIM");
+    // (Kestrel) Reconciling upstream uma_cap_free_dedicated with Kestrel's GPUReclaim + GTT accounting:
+    // 128 GiB Strix Halo APU (0.5 GiB dedicated carve-out + GTT), after a previous run left 90 GiB in GPUReclaim:
+    // live GTT used by another process (10 GiB) is deducted before GPUReclaim is added, and dedicated carve-out
+    // is disjoint from MemTotal (never double-counted).
+    {
+        files.clear();
+        files["/proc/meminfo"] = "MemTotal: 134217728 kB\nMemAvailable: 20971520 kB\nAnonPages: 6291456 kB\n"
+                                 "GPUReclaim: 94371840 kB\n";
+        files["/sys/class/drm/card1/device/mem_info_gtt_used"] = std::to_string(10 * GiB) + "\n";
+        // MemTotal=128, MemAvail=20, Anon=6 -> room = 102, room - gtt_used(10) = 92 -> +min(90, 92) = 110 GiB
+        check("Strix Halo post-run GPUReclaim with 10 GiB live GTT", 110 * GiB);
+        const uint64_t head = maya::ds4::uma_headroom(128 * GiB);   // 12.8 GiB
+        const uint64_t half = GiB / 2;
+        // Driver reports 118 GiB free; cap is dedicated_free(0.5 GiB) + (110 GiB - 12.8 GiB) = 97.7 GiB
+        const uint64_t cap = maya::ds4::uma_cap_free_dedicated(118 * GiB, ram_avail(), head, true, half, 0);
+        const uint64_t expected_cap = half + (110 * GiB - head);
+        if (cap != expected_cap) {
+            std::fprintf(stderr, "UMA+GPUReclaim cap mismatch: got %llu, expected %llu\n",
+                         (unsigned long long) cap, (unsigned long long) expected_cap);
+            std::exit(1);
+        }
+        ++checks;
+        // Live GTT grows to 90 GiB (active helper pool already allocated): GPUReclaim room shrinks to 12 GiB
+        // so live GTT is NEVER double-counted as available free UMA memory.
+        files["/sys/class/drm/card1/device/mem_info_gtt_used"] = std::to_string(90 * GiB) + "\n";
+        check("Strix Halo active 90 GiB GTT prevents double-counting GPUReclaim", 32 * GiB);
+        const uint64_t cap_live = maya::ds4::uma_cap_free_dedicated(28 * GiB, ram_avail(), head, true, half, 0);
+        // dedicated_free(0.5) + (32 - 12.8) = 19.7 GiB < driver_free(28) -> capped to 19.7 GiB
+        if (cap_live != half + (32 * GiB - head)) {
+            std::fprintf(stderr, "UMA+live GTT cap mismatch: got %llu\n", (unsigned long long) cap_live);
+            std::exit(1);
+        }
+        ++checks;
+        // Dedicated 96 GiB BIOS carve-out beside 32 GiB system RAM: carve-out is outside MemTotal,
+        // so GPUReclaim in system RAM cannot double-count carve-out free VRAM.
+        files.clear();
+        files["/proc/meminfo"] = "MemTotal: 33554432 kB\nMemAvailable: 20971520 kB\nAnonPages: 4194304 kB\n"
+                                 "GPUReclaim: 4194304 kB\n";
+        // room = 32 - 20 - 4 = 8 GiB -> +4 GiB = 24 GiB
+        check("Carve-out host RAM GPUReclaim bounded by system MemTotal", 24 * GiB);
+        const uint64_t head32 = maya::ds4::uma_headroom(32 * GiB);  // 8 GiB
+        const uint64_t cap_carve = maya::ds4::uma_cap_free_dedicated(95 * GiB, ram_avail(), head32, true, 96 * GiB, 1 * GiB);
+        // dedicated_free(95) + (24 - 8) = 111 -> min(driver_free 95, 111) = 95 GiB (never exceeds driver_free)
+        if (cap_carve != 95 * GiB) {
+            std::fprintf(stderr, "Carve-out cap mismatch: got %llu\n", (unsigned long long) cap_carve);
+            std::exit(1);
+        }
+        ++checks;
+    }
     std::printf("RAM availability: %d fixture checks passed\n", checks);
 }
 '''
@@ -125,12 +176,13 @@ class RamAvailableTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cpp, exe = Path(d) / "ram_avail.cpp", Path(d) / "ram_avail"
             cpp.write_text(FIXTURE.replace("HELPERS", "\n".join(helpers)))
-            build = subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", str(cpp), "-o", str(exe)],
+            inc = str(Path(__file__).resolve().parents[1] / "src/ds4")
+            build = subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-I", inc, str(cpp), "-o", str(exe)],
                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn("25 fixture checks passed", run.stdout)
+            self.assertIn("31 fixture checks passed", run.stdout)
 
 
 if __name__ == "__main__":

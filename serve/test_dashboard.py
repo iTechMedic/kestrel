@@ -645,9 +645,48 @@ class GpuRelease(unittest.TestCase):
         from unittest import mock
         from serve import server as SV, telemetry as T
         with mock.patch.object(T, "gpu_pids", return_value=None), mock.patch.object(SV.time, "sleep") as sleep, \
-             mock.patch.object(SV.sys, "platform", "linux"):
+             mock.patch.object(SV.sys, "platform", "linux"), mock.patch.object(SV, "pid_gone", return_value=True), \
+             mock.patch.object(SV, "linux_avail_bytes", return_value=100 << 30):
             SV.wait_gpu_release(4242)
-        sleep.assert_called_once()
+        self.assertEqual(sleep.call_count, 2)                    # (one memory read apart, then the rest of the 5 s)
+
+    def test_amd_linux_waits_for_the_old_engine_and_its_memory(self):
+        """AMD on Linux (no NVML): the old engine's process gone, then MemAvailable no longer rising (an APU's memory
+        is the RAM: 100+ GB come back over seconds), within the time limit."""
+        from unittest import mock
+        from serve import server as SV, telemetry as T
+        gb = 1 << 30
+        alive = [False, False, False, True]                      # (gone on the 4th look)
+        avail = [20 * gb, 60 * gb, 120 * gb, 150 * gb, 150 * gb]
+        clock = [0.0]
+
+        def sleep(s):
+            clock[0] += s
+        with mock.patch.object(T, "gpu_pids", return_value=None), mock.patch.object(SV.time, "sleep", side_effect=sleep), \
+                mock.patch.object(SV.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(SV.sys, "platform", "linux"), \
+                mock.patch.object(SV, "pid_gone", side_effect=lambda pid: alive.pop(0)), \
+                mock.patch.object(SV, "linux_avail_bytes", side_effect=lambda: avail.pop(0)):
+            SV.wait_gpu_release(4242, timeout=60)
+        self.assertEqual(alive, [])                              # (asked until gone)
+        self.assertEqual(avail, [])                              # (read until it stopped rising)
+        # a process that never ends: the time limit, then on
+        clock[0] = 0.0
+        with mock.patch.object(T, "gpu_pids", return_value=None), mock.patch.object(SV.time, "sleep", side_effect=sleep), \
+                mock.patch.object(SV.time, "time", side_effect=lambda: clock[0]), \
+                mock.patch.object(SV.sys, "platform", "linux"), mock.patch.object(SV, "pid_gone", return_value=False), \
+                mock.patch.object(SV, "linux_avail_bytes", return_value=10 * gb):
+            SV.wait_gpu_release(4242, timeout=30)
+        self.assertGreaterEqual(clock[0], 30)
+        self.assertLess(clock[0], 32)
+
+    def test_pid_gone(self):
+        import subprocess as sp
+        from serve import server as SV
+        self.assertFalse(SV.pid_gone(os.getpid()))
+        p = sp.Popen(["true"])
+        p.wait()
+        self.assertTrue(SV.pid_gone(p.pid))
 
     def test_mac_waits_until_free_memory_stops_rising(self):
         from unittest import mock
@@ -1028,7 +1067,7 @@ console.log(JSON.stringify(out));""")
         self.assertEqual((got["name"], got["logo"], got["catalogLogo"]),
                          ("Hy4 Flash", {"src": "web/logo-hy4.svg", "mono": False}, {"src": "web/logo-hy4.svg", "mono": False}))
         self.assertTrue((ROOT / "serve" / "web" / "logo-hy4.svg").is_file())
-        self.assertEqual(got["set"], [["cpu", "On the CPU"], ["engram_ms", "N-gram memory"]])
+        self.assertEqual(got["set"], [["cpu", "Run on the CPU"], ["engram_ms", "N-gram memory"]])
         self.assertEqual(got["shares"], {"vu": 1900, "ru": 4244, "total": 6144, "disk": 0, "vramGb": None, "ramGb": None,
                                          "diskGb": None})
         self.assertTrue(got["tip"].startswith("Most experts run on the CPU"))
@@ -1058,7 +1097,10 @@ out.fastest = tc.fastestThinking(st.THINKING);
 out.name = lib.modelName("inkling-2-mini"); out.short = lib.modelName("inkling-2-mini", true);
 out.logo = lib.modelLogo("inkling-2-mini");
 const eng = {engine_kind: "ik2", model: "Inkling-2", kv: "fp8", ctx: 262144, gpus: 1};
-out.set = m.tierSet(eng).map((x) => x.key).join(); out.tip = m.tierTip({}, eng, {disk: 0});
+out.set = m.tierSet(eng).map((x) => x.key).join(); out.setLabels = m.tierSet(eng).map((x) => [x.key, x.label]);
+out.ramLabels = Object.fromEntries(["glm-fast", "ds4", "mm3", "qwen", "hy4", "ik2", "ling", "qwen4moe"].map((k) => [
+  k, m.tierSet({engine_kind: k}).filter((x) => x.key === "ram_fetch" || x.key === "cpu").map((x) => [x.key, x.label])]));
+out.tip = m.tierTip({}, eng, {disk: 0});
 out.sets = ["ds4", "mm3", "qwen", "hy4", "glm-fast"].map((k) => m.tierSet({engine_kind: k}).map((x) => x.key).join());
 console.log(JSON.stringify(out));""")
         self.assertEqual((got["family"], got["small"]), ("ik2", "ik2"))
@@ -1071,6 +1113,17 @@ console.log(JSON.stringify(out));""")
         self.assertEqual(got["nearest"], ["none", None, "low", "medium", "high", "max", "max"])   # (None: its default)
         self.assertEqual((got["name"], got["short"], got["logo"]), ("Inkling 2 Mini", "Inkling 2 Mini", None))
         self.assertEqual(got["tip"], "")
+        self.assertEqual(got["setLabels"], [["ram_fetch", "Stored in RAM \u00b7 run on the GPU"], ["cpu", "Run on the CPU"]])
+        self.assertEqual(got["ramLabels"], {
+            "glm-fast": [["ram_fetch", "Stored in RAM \u00b7 run on the GPU"]],
+            "ds4": [["ram_fetch", "Run on the CPU"]],
+            "mm3": [["ram_fetch", "Run on the CPU"]],
+            "qwen": [["ram_fetch", "Run on the CPU"]],
+            "hy4": [["cpu", "Run on the CPU"]],
+            "ik2": [["ram_fetch", "Stored in RAM \u00b7 run on the GPU"], ["cpu", "Run on the CPU"]],
+            "ling": [["ram_fetch", "From RAM"]],
+            "qwen4moe": [["ram_fetch", "From RAM"]],
+        })
         self.assertEqual(got["sets"], ["ram_fetch,disk,promo,engram_ms", "ram_fetch,disk,promo",
                                        "promo,ram_fetch,disk",                    # (Qwen: Promoted since #1103)
                                        "cpu,engram_ms", "ram_fetch,disk,promo"])
