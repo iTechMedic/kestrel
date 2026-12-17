@@ -420,14 +420,17 @@ Inferred, and labelled as such wherever it appears:
      pinning the binary, which is what the harness does: it refuses an engine whose sha256 is not the one it names.
      Honouring `SOURCE_DATE_EPOCH` and dropping the compile-time stamps would close this, and needs a rebuild, which
      no phase here was authorised to do.
-  8. Twenty-one commits sit unpushed on `integrate/upstream-f8cbd3e0` above `78cd9b6d` - list them with
-     `git log --oneline 78cd9b6d..HEAD`: the Phase 4 fixes and harness (`4e5973b3` … `4fb1b44d`), the Phase 5
+  8. Twenty-one commits sat unpushed on `integrate/upstream-f8cbd3e0` above `78cd9b6d` when this list was written,
+     and the count has only grown since - list them with `git log --oneline 78cd9b6d..HEAD`:
+     the Phase 4 fixes and harness (`4e5973b3` … `4fb1b44d`), the Phase 5
      correctness pass (`7d04a3a9`, `209dd152`), the Phase 5 corpus, harness, report and 37 CPU tests
      (`519299c7` … `f85cecd9`, `5d0e5d31`), the run's raw evidence (`8177c533`), and this document's commits.
-     Counting from a mid-phase commit understates what is unpublished: measured from the publication frontier
-     `cb9bbef6` the same line is **35 commits** (Phase 6 audit), the fourteen earlier ones being the installer
-     integrity fixes and the packer checks before `78cd9b6d`.  Pushing was out of scope every phase.  The oldest of them is a correctness fix in the installer (a taken-over
-     check file inheriting another file's verified digest), so it should not live only in this worktree.
+     Counting from a mid-phase commit understates what is unpublished.  Measured from the publication frontier
+     `cb9bbef6` the line is **38 commits** as this document stands - 35 at the Phase 6 audit, plus the three
+     corrections that followed it - and the fourteen earlier ones are the installer integrity fixes and the packer
+     checks before `78cd9b6d`.  Pushing was out of scope every phase.  The oldest is a correctness fix in the
+     installer, a taken-over check file inheriting another file's verified digest, so it should not live only in
+     this worktree.
   9. Carried over, unchanged by this phase: the GLM H1 (peer-hop silent corruption) and H4 (start-to-start greedy
      divergence) drafts are still with upstream.
 
