@@ -10762,8 +10762,14 @@ def ds4_abl_engram_step(a, d: Path, models: Path) -> Path | None:
             #  itself and only for the digest asked for here: making the link is a change to the inode, so its change
             #  time moves, and the record written beside the other folder's file speaks of the moment before the link.
             #  The n-gram tables of another model are the same size to the byte, so the digest asked for is the whole
-            #  of the question; verified_digest is what says a record really answers to its file)
-            if verified_digest(src / f) == str(files[f][1]).lower():
+            #  of the question; verified_digest is what says a record really answers to its file.  And the check follows
+            #  the bytes, not the name: it is taken over only where e/f IS src/f - one inode on one device - because a
+            #  shard this folder holds already was skipped by the link above, never read, and is another model's file
+            #  wearing this one's name and length.  remember_verified would stamp it with its own inode and ctime,
+            #  which is precisely what makes a record believable (record_believes), so the wrong bytes would be packed
+            #  as this model's n-gram table.  Left without a record, checked() below reads it and stops on it)
+            if verified_digest(src / f) == str(files[f][1]).lower() and \
+                    (e / f).is_file() and os.path.samefile(src / f, e / f):
                 remember_verified(e / f, str(files[f][1]).lower())
         if not checked(files):
             fail(f"{src}: the Engram tables do not match their published sha256", "delete them and run the setup again")

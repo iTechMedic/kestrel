@@ -1265,6 +1265,39 @@ class Abliterated(unittest.TestCase):
             self.assertTrue(maya.ds4_abl_engram_there(d, models))
             self.assertFalse(maya.ds4_abl_engram_there(Path(tempfile.mkdtemp()) / "A" / "Mix-128G", Path(tempfile.mkdtemp())))
 
+    def test_engram_link_never_vouches_for_a_shard_it_did_not_link(self):
+        """The Engram folder holding one shard already (other bytes, the size published to the byte: the 1017 and 1214
+        n-gram tables are such a pair) and missing its other: the missing one is linked, and the check the source
+        folder made of ITS file must not be taken over for the shard that was here already.  The setup stops on it."""
+        models = Path(tempfile.mkdtemp())
+        man = json.loads(maya.DS4_GGUF_MANIFEST.read_text(encoding="utf-8"))
+        pair = man["abliterated"]["engram"]["from"]["Maya-XS"]
+        src = models / "DeepSeek-V4.1-Flash-1017-Maya-GGUF" / "Maya-XS"
+        src.mkdir(parents=True)
+        small = {}
+        for n in pair:   # (the source's pair, whole and checked there once: VERIFIED carries both digests)
+            f = src / Path(n).name
+            f.write_bytes(Path(n).name.encode() * 3)
+            small[n] = [f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest()]
+            maya.remember_verified(f, small[n][1])
+        man["maya"]["quants"]["Maya-XS"]["tables"].update(small)
+        d = models / "DeepSeek-V4.1-Flash-1017-abliterated-GGUF" / "Mix-128G"
+        d.mkdir(parents=True)
+        e = d.parent / "Engram-Q6_K"
+        e.mkdir(parents=True)
+        wrong = e / Path(pair[0]).name                       # (its size to the byte: nothing else about it agrees)
+        wrong.write_bytes(b"\0" * small[pair[0]][0])
+        real, lines = maya.read_json, []      # (fail speaks through setup.say, not through maya's)
+        with patch.object(maya, "read_json", lambda p: man if Path(p) == maya.DS4_GGUF_MANIFEST else real(p)), \
+                patch.object(maya, "say", lambda *a: None), patch.object(maya.S, "say", lines.append), \
+                patch.object(maya, "ok", lambda *a: None), patch.object(maya, "offer_download") as dl:
+            with self.assertRaises(SystemExit):
+                maya.ds4_abl_engram_step(args(), d, models)
+        self.assertIn("do not match their published sha256", "\n".join(lines))
+        dl.assert_not_called()                               # (whole by size: nothing was offered to download)
+        self.assertIsNone(maya.verified_digest(wrong))       # (its bytes were never accepted as the pinned ones)
+        self.assertEqual(wrong.read_bytes(), b"\0" * small[pair[0]][0])   # (and it stays where it was, untouched)
+
     def test_free_space_counts_the_tables_when_needed(self):
         """The model step's free-space check adds the n-gram tables the setup downloads after it (also_gb) - only when
         no copy is there to use."""
