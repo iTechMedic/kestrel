@@ -235,5 +235,79 @@
     "56f2a0e34e77d02ced3a9a25569283b1836dd0480faeb5c26811d9fdb70e9ead"
    ]
   }
+ },
+ "provenance": {
+  "_": "How each sha256 above was obtained - read this before treating one as a check we performed. 7 of the 56 files (6,388,586 bytes) were downloaded and hashed here, at the revisions named above; the other 49 (414,196,388,387 bytes: 47 weight shards and the two n-gram tables, beside the index) have never been fetched by us, and their digests are Hugging Face's own LFS oid for the file at that revision: the publisher's metadata, believed, not verified.",
+  "hashed-here": {
+   "date": "2026-12-16",
+   "how": "GET https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw/raw/40b48425604a06314c4da7c33961719539d16ff0/<file>, sha256 of the bytes",
+   "files": [
+    ".gitattributes",
+    "LICENSE",
+    "README.md",
+    "config.json",
+    "exl3_k_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json"
+   ]
+  },
+  "huggingface-metadata": {
+   "how": "the file's lfs.oid, from https://huggingface.co/api/models/<repo>/tree/<revision>",
+   "not-downloaded-by-kestrel": true,
+   "names-sha-match-lfs": [
+    "model-00001-of-00045.safetensors",
+    "model-00002-of-00045.safetensors",
+    "model-00003-of-00045.safetensors",
+    "model-00004-of-00045.safetensors",
+    "model-00005-of-00045.safetensors",
+    "model-00006-of-00045.safetensors",
+    "model-00007-of-00045.safetensors",
+    "model-00008-of-00045.safetensors",
+    "model-00009-of-00045.safetensors",
+    "model-00010-of-00045.safetensors",
+    "model-00011-of-00045.safetensors",
+    "model-00012-of-00045.safetensors",
+    "model-00013-of-00045.safetensors",
+    "model-00014-of-00045.safetensors",
+    "model-00015-of-00045.safetensors",
+    "model-00016-of-00045.safetensors",
+    "model-00017-of-00045.safetensors",
+    "model-00018-of-00045.safetensors",
+    "model-00019-of-00045.safetensors",
+    "model-00020-of-00045.safetensors",
+    "model-00021-of-00045.safetensors",
+    "model-00022-of-00045.safetensors",
+    "model-00023-of-00045.safetensors",
+    "model-00024-of-00045.safetensors",
+    "model-00025-of-00045.safetensors",
+    "model-00026-of-00045.safetensors",
+    "model-00027-of-00045.safetensors",
+    "model-00028-of-00045.safetensors",
+    "model-00029-of-00045.safetensors",
+    "model-00030-of-00045.safetensors",
+    "model-00031-of-00045.safetensors",
+    "model-00032-of-00045.safetensors",
+    "model-00033-of-00045.safetensors",
+    "model-00034-of-00045.safetensors",
+    "model-00035-of-00045.safetensors",
+    "model-00036-of-00045.safetensors",
+    "model-00037-of-00045.safetensors",
+    "model-00038-of-00045.safetensors",
+    "model-00039-of-00045.safetensors",
+    "model-00040-of-00045.safetensors",
+    "model-00041-of-00045.safetensors",
+    "model-00042-of-00045.safetensors",
+    "model-00043-of-00045.safetensors",
+    "model-00044-of-00045.safetensors",
+    "model-00045-of-00045.safetensors",
+    "model.safetensors.index.json",
+    "quantization_config.json"
+   ],
+   "engram": [
+    "model-00047-of-00048.safetensors",
+    "model-00048-of-00048.safetensors"
+   ]
+  },
+  "corroboration": "the same two n-gram file names and the same two sizes, with other contents, are the 1017 pair download-2.25bpw.json pins; every one of that quant's 37 pinned files, its two tables of 101,535,150,936 and 101,537,926,640 bytes among them, hashed on the machine that holds them (rig-01, 16 Dec 2026, 361.7 GB read) to the digest that manifest pins - so an LFS oid there is the sha256 of the bytes Hugging Face serves for it. That says the 1214 oids are honest metadata; it does not hash those bytes."
  }
 }
