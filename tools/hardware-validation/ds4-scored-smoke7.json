@@ -103,7 +103,9 @@
    "enable_thinking": false,
    "image": {
     "file": "maya-logo.png",
-    "mime": "image/png"
+    "sha256": "82e88036575d02ee9f3d9d548ca97bf62ff3cf676f05bb362be2d9d1b4479ff2",
+    "mime": "image/png",
+    "why": "the 512x512 picture Phase 2 and Phase 4 showed both routes, committed beside this sidecar and chosen by digest at request time: a different picture would be a different check that the report would still call `vision`"
    },
    "expect": [
     {
@@ -253,5 +255,6 @@
    ],
    "tool_choice": "auto"
   }
- ]
+ ],
+ "image_lookup": "read from this sidecar's directory first, then from the pack under test; the bytes must match the digest above, and a prompt whose picture cannot be had is not asked at all"
 }

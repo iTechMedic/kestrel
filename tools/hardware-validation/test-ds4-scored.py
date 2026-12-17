@@ -611,26 +611,55 @@ class Smoke(unittest.TestCase):
         self.assertEqual({row["name"] for row in spec["prompts"] if row.get("tools")}, {"tools", "toolret"})
         self.assertEqual([row["name"] for row in spec["prompts"] if row.get("image")], ["vision"])
 
-    def test_the_picture_comes_from_the_pack_and_its_absence_is_not_a_result(self):
-        """validate.py asked with `missing.png` when the file was absent; a description of nothing is not vision."""
+    def sidecar_in(self, tmp, picture=None):
+        """A copy of the sidecar in a directory of its own, optionally with a picture beside it."""
+        here = Path(tmp) / ("sidecar-%s" % (picture or "empty"))
+        here.mkdir(parents=True)
+        copy = here / SMOKE7.name
+        copy.write_bytes(SMOKE7.read_bytes())
+        if picture is not None:
+            (here / "maya-logo.png").write_bytes(picture)
+        return copy
+
+    def test_the_picture_is_chosen_by_digest_and_a_prompt_without_one_is_not_asked(self):
+        """The packs carry no picture, so the committed copy beside the sidecar is the check.  A file that is not these
+        bytes is a different question that the report would still have called `vision`, and validate.py's
+        `missing.png` fallback could report a description of nothing as a vision result."""
+        good = (HERE / "maya-logo.png").read_bytes()
         with tempfile.TemporaryDirectory() as tmp:
             pack = Path(tmp) / "pack"
             pack.mkdir()
-            _spec, entries = module_runner.smoke_bodies(SMOKE7, pack)
-            vision = [entry for entry in entries if entry["name"] == "vision"][0]
-            self.assertIn("no maya-logo.png", vision["missing"])
-            asked = module_runner.ask_smoke(8111, "key", vision)
-            self.assertFalse(asked["ok"])
-            self.assertIn("no maya-logo.png", asked["error"])
-            self.assertNotIn("answer", asked)
-            (pack / "maya-logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 48)
-            _spec, entries = module_runner.smoke_bodies(SMOKE7, pack)
+            _spec, entries = module_runner.smoke_bodies(SMOKE7, pack)          # committed copy, no pack picture
             vision = [entry for entry in entries if entry["name"] == "vision"][0]
             self.assertIsNone(vision["missing"])
+            self.assertEqual(vision["picture_from"], str(HERE))
             parts = vision["body"]["messages"][0]["content"]
             self.assertTrue([p for p in parts if p.get("type") == "image_url"][0]["image_url"]["url"]
                             .startswith("data:image/png;base64,"))
             self.assertNotIn("missing.png", json.dumps(vision["body"]))
+
+            wrong = self.sidecar_in(tmp, picture=b"\x89PNG\r\n\x1a\nnot the frozen logo")
+            _spec, entries = module_runner.smoke_bodies(wrong, pack)
+            vision = [entry for entry in entries if entry["name"] == "vision"][0]
+            self.assertIn("frozen with", vision["missing"])
+            asked = module_runner.ask_smoke(8111, "key", vision)
+            self.assertFalse(asked["ok"])
+            self.assertIn("frozen with", asked["error"])
+            self.assertNotIn("answer", asked)                          # nothing was asked, so nothing can be described
+
+            nowhere = self.sidecar_in(tmp)                             # sidecar directory with no picture either
+            (pack / "maya-logo.png").write_bytes(good)                 # ...but the pack has the real one
+            _spec, entries = module_runner.smoke_bodies(nowhere, pack)
+            vision = [entry for entry in entries if entry["name"] == "vision"][0]
+            self.assertIsNone(vision["missing"])
+            self.assertEqual(vision["picture_from"], str(pack))
+
+            (pack / "maya-logo.png").write_bytes(b"other bytes")
+            _spec, entries = module_runner.smoke_bodies(nowhere, pack)
+            vision = [entry for entry in entries if entry["name"] == "vision"][0]
+            self.assertIn("no maya-logo.png", vision["missing"])             # the sidecar's copy is absent...
+            self.assertIn("this check was frozen with", vision["missing"])  # ...and the pack's is not these bytes
+
             tools = [entry for entry in entries if entry["name"] == "tools"][0]
             self.assertEqual(tools["body"]["tools"][0]["function"]["name"], "get_weather")
             thinking = [entry["body"]["chat_template_kwargs"]["enable_thinking"] for entry in entries]
@@ -741,8 +770,7 @@ class Pipeline(unittest.TestCase):
             start.write_smoke([smoke_row("tools", answer="", tool_calls=1, produced=12),
                                smoke_row("vision", answer="" if missing else "a blue ring on a white field",
                                          ok=not missing, produced=0 if missing else 11,
-                                         **({"error": "no maya-logo.png in the pack this start was given"} if missing
-                                            else {})),
+                                         **({"error": "no maya-logo.png in /rig/packs/maya-ds4"} if missing else {})),
                                smoke_row("reason", answer="Rayleigh scattering, and the longer path at horizon",
                                          reasoning_chars=412, produced=210)])
         cls.addClassCleanup(cls.tmp.cleanup)

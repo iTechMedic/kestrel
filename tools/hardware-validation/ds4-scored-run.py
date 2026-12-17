@@ -493,13 +493,34 @@ def ask_one(port, key, row, timeout=ITEM_TIMEOUT):
 
 
 # ------------------------------------------------------------------ the functional smoke
-def smoke_bodies(sidecar, pack):
-    """The seven Phase 2 functional prompts as request bodies, with the picture read from the pack under test.
+def smoke_picture(want, sidecar_dir, pack):
+    """(data url, where it came from, problem): the picture this check was frozen with, found by digest.
 
-    The sidecar names the image file rather than carrying base64, so the checks stay reviewable text in the repo and
-    each arm is shown the copy that is really beside its own pack.  A prompt whose picture is not there comes back
-    `missing` and is asked by nothing: "the model described nothing" must not be reported as a vision result, so there
-    is no `missing.png` fallback of the kind validate.py used.
+    The sidecar's own directory first, because that is where the committed copy lives - the packs carry no picture of
+    their own, as Phase 2 and Phase 4 both found out by keeping it beside their own scripts - and the pack second, so
+    somebody who drops the same file beside a pack is still asked the same question.  A file that is present but is not
+    these bytes is a problem rather than a picture: showing the model something else would be a different check that
+    the report went on calling `vision`.  Nothing is asked when there is a problem, and the problem is what gets
+    recorded - validate.py's `missing.png` fallback could report a description of nothing as a vision result.
+    """
+    problems = []
+    for where in (sidecar_dir, pack):
+        path = Path(where) / want["file"]
+        if not path.exists():
+            problems.append("no %s in %s" % (path.name, where))
+            continue
+        digest = sha256_file(path)
+        if digest != want["sha256"]:
+            problems.append("%s in %s is %s…, this check was frozen with %s…"
+                            % (path.name, where, digest[:16], want["sha256"][:16]))
+            continue
+        url = "data:%s;base64,%s" % (want["mime"], base64.b64encode(path.read_bytes()).decode())
+        return url, str(where), None
+    return None, None, "; ".join(problems)
+
+
+def smoke_bodies(sidecar, pack):
+    """The seven Phase 2 functional prompts as request bodies, the picture resolved before anything is asked.
 
     `ok` in a smoke row means the request completed.  Whether the answer *shows the capability* is judged by the report
     against the sidecar's expectations, which the start copies beside its evidence: a check the harness grades itself
@@ -509,24 +530,20 @@ def smoke_bodies(sidecar, pack):
     entries = []
     for prompt in spec["prompts"]:
         messages = json.loads(json.dumps(prompt["messages"]))        # a copy per body: the image goes into one part
-        missing = None
+        url, source, problem = (None, None, None)
         if prompt.get("image"):
-            path = Path(pack) / prompt["image"]["file"]
-            if not path.exists():
-                missing = "no %s in the pack this start was given (%s)" % (prompt["image"]["file"], pack)
-            else:
-                url = "data:%s;base64,%s" % (prompt["image"]["mime"], base64.b64encode(path.read_bytes()).decode())
-                for message in messages:
-                    parts = message["content"] if isinstance(message["content"], list) else []
-                    for part in parts:
-                        if part.get("type") == "image_url":
-                            part["image_url"]["url"] = url
+            url, source, problem = smoke_picture(prompt["image"], Path(sidecar).resolve().parent, pack)
+            for message in messages:
+                parts = message["content"] if isinstance(message["content"], list) else []
+                for part in parts:
+                    if part.get("type") == "image_url":
+                        part["image_url"]["url"] = url or ""
         body = {"model": "m", "temperature": 0, "top_p": 1.0, "max_tokens": int(prompt["max_tokens"]), "stream": True,
                 "chat_template_kwargs": {"enable_thinking": bool(prompt["enable_thinking"])}, "messages": messages}
         if prompt.get("tools"):
             body["tools"] = prompt["tools"]
             body["tool_choice"] = prompt.get("tool_choice", "auto")
-        entries.append({"name": prompt["name"], "missing": missing, "body": body})
+        entries.append({"name": prompt["name"], "missing": problem, "picture_from": source, "body": body})
     return spec, entries
 
 
@@ -544,6 +561,7 @@ def ask_smoke(port, key, entry, timeout=ITEM_TIMEOUT):
     return {"name": name, "ok": True, "answer": answer, "reasoning_chars": len(reasoning), "finish": finish,
             "tool_calls": calls, "produced": produced, "prompt_tokens": int((usage or {}).get("prompt_tokens") or 0),
             "ttft_s": ttft, "wall_s": wall, "max_tokens": int(entry["body"]["max_tokens"]),
+            "picture_from": entry.get("picture_from"),
             "truncated": is_truncated(finish, produced, entry["body"]["max_tokens"])}
 
 
