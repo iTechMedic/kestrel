@@ -1,0 +1,50 @@
+{
+ "answers_file": "answers.jsonl",
+ "budget_overrides": {
+  "budgets": {
+   "coding": 640,
+   "extraction": 256,
+   "instruction": 320,
+   "reasoning": 768
+  },
+  "budgets_before": {
+   "coding": 640,
+   "extraction": 128,
+   "instruction": 320,
+   "reasoning": 384
+  },
+  "items_moved": 17,
+  "items_unchanged": 23,
+  "parent_manifest": "f22f24e444b643e83defe5108232e1ca90ecbc3a23179f82c6d7ae1f97095ac3",
+  "parent_version": "scored-1-subset",
+  "reason": "Preflight on rig-01 (2026-12-17, both arms, thinking off): extraction ext-17 exhausted 128 tokens on Maya-XS, and reasoning rsn-39 and rsn-40 exhausted 384, so those two categories double.  Coding (longest finished answer 347 tokens) and instruction (32) finished inside their frozen budgets and keep them.  Rule: double any category whose items hit the cap on either arm."
+ },
+ "budgets": {
+  "coding": 640,
+  "extraction": 256,
+  "instruction": 320,
+  "reasoning": 768
+ },
+ "counts": {
+  "coding": 14,
+  "extraction": 6,
+  "instruction": 9,
+  "reasoning": 11
+ },
+ "created": "2026-12-17 14:48:24",
+ "files": {
+  "RULES.md": "0b463dc3520ef06bf457e913ed7db3f00b026718c1c81db7fe2d8fae93bd8d59",
+  "answers.jsonl": "9d7fa518470fdccb8ac508faabd4fdd87bd61caabba7dba6bb90ed4610a8cdc5",
+  "items.jsonl": "e848c795b3569ee8f352f1fb6ddd833371687280f8f615c960af233047b1ca10"
+ },
+ "items": 40,
+ "items_file": "items.jsonl",
+ "manifest_sha256": "3262792173feb340d7930e505e05ec2b4063f356e0eeb2dca9eda7484f41ff9a",
+ "version": "scored-2-subset",
+ "wanted": {
+  "coding": 14,
+  "extraction": 6,
+  "instruction": 9,
+  "reasoning": 11
+ }
+}

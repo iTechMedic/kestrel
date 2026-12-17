@@ -275,6 +275,11 @@ def process_environ(pid, proc="/proc"):
 
 
 # ------------------------------------------------------------------ the memory sampler
+def read_int(path):
+    with open(path) as handle:
+        return int(handle.read().strip())
+
+
 def meminfo_gib(path="/proc/meminfo"):
     """MemAvailable and GPUReclaim in GiB, under the keys the reports read.
 
@@ -320,7 +325,7 @@ class Sample(threading.Thread):
             if not card.startswith("card") or not card[4:].isdigit():
                 continue
             try:
-                total = int(open(device + "mem_info_vram_total").read())
+                total = read_int(device + "mem_info_vram_total")
             except (OSError, ValueError):
                 continue
             self.cards[card] = (device, "discrete" if total > 20 * (1 << 20) else "apu", total)
@@ -340,7 +345,8 @@ class Sample(threading.Thread):
             if self.pack not in p["argv"] or "--pack" not in p["argv"]:
                 continue
             try:
-                kb = int(open("%s/%d/status" % (self.proc, p["pid"])).read().split("VmRSS:")[1].split()[0])
+                with open("%s/%d/status" % (self.proc, p["pid"])) as status:
+                    kb = int(status.read().split("VmRSS:")[1].split()[0])
             except (OSError, IndexError, ValueError):
                 continue
             best = kb if best is None else max(best, kb)
@@ -351,8 +357,8 @@ class Sample(threading.Thread):
         got = {}
         for card, (device, kind, total) in self.cards.items():
             try:
-                used = int(open(device + "mem_info_vram_used").read())
-                gtt = int(open(device + "mem_info_gtt_used").read())
+                used = read_int(device + "mem_info_vram_used")
+                gtt = read_int(device + "mem_info_gtt_used")
             except (OSError, ValueError):
                 continue
             got["%s:%s:vram_used_gib" % (card, kind)] = used / 1073741824

@@ -16,6 +16,7 @@ Four things are held here, because each of them was either broken or unsupported
 Run it: `python3 tools/hardware-validation/test-ds4-scored.py` (or `-m unittest`, from the repo root).
 """
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -217,6 +218,97 @@ class Preflight(unittest.TestCase):
 
 
 # ------------------------------------------------------------------ the runner, without an engine
+class Rebudget(unittest.TestCase):
+    """A later freeze may move token budgets.  Nothing else may move, and the corpus has to declare what it did.
+
+    The budgets are inside the item lines, so a corpus that asks for more tokens cannot also be the parent's bytes
+    literally.  These tests hold the line that makes that safe: one field, declared, proven against the parent, and a
+    prompt edit bought back by re-sealing the manifest still refused.
+    """
+
+    def freeze(self, tmp, budgets, version="scored-2-subset", reason="test freeze"):
+        out = Path(tmp) / version
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            problems = module_corpus.rebudget(SUBSET, out, budgets, version, reason=reason, parent=PARENT,
+                                              use_sandbox=False)
+        return out, problems, buf.getvalue()
+
+    def test_a_rebudget_moves_max_tokens_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, problems, printed = self.freeze(tmp, {"extraction": 256})
+            self.assertEqual(problems, 0, "the re-frozen bytes must validate: " + printed)
+            self.assertEqual((out / "answers.jsonl").read_bytes(), (SUBSET / "answers.jsonl").read_bytes())
+            before = (SUBSET / "items.jsonl").read_text(encoding="utf-8").splitlines()
+            after = (out / "items.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(after), len(before))
+            self.assertEqual(len(after), 40)
+            moved = kept = 0
+            for old, new in zip(before, after):
+                if old == new:
+                    kept += 1                                    # untouched lines stay verbatim, bytes included
+                    continue
+                a, b = json.loads(old), json.loads(new)
+                self.assertEqual({k for k in set(a) | set(b) if a.get(k) != b.get(k)}, {"max_tokens"}, b["id"])
+                self.assertEqual(b["max_tokens"], 256 if a["category"] == "extraction" else a["max_tokens"])
+                moved += 1
+            self.assertEqual((kept, moved), (34, 6))
+            frozen = json.loads((SUBSET / "manifest.json").read_text(encoding="utf-8"))
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["version"], "scored-2-subset")
+            self.assertEqual(manifest["budgets"], {"coding": 640, "extraction": 256, "instruction": 320,
+                                                   "reasoning": 384})
+            self.assertEqual(manifest["budget_overrides"]["parent_manifest"], frozen["manifest_sha256"])
+            self.assertEqual(manifest["budget_overrides"]["items_moved"], 6)
+            self.assertIn("budget deviation", " ".join(module_corpus.load_corpus(out, parent=PARENT)[3]))
+            self.assertIn("## Budget revision", (out / "RULES.md").read_text(encoding="utf-8"))
+
+    def test_the_cli_freezes_from_paths_on_disk(self):
+        """A shell hands the tool strings; only the Python API is handed Path objects, and the freeze touches files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "scored-2-subset"
+            done = run_tool(CORPUS_TOOL, "--corpus", str(SUBSET), "--parent", str(PARENT), "--rebudget",
+                            "extraction=256", "--out", str(out), "--version", "scored-2-subset", "--no-sandbox")
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertEqual(json.loads((out / "manifest.json").read_text(encoding="utf-8"))["version"],
+                             "scored-2-subset")
+            self.assertIn("froze scored-1-subset", done.stdout)
+
+    def test_a_prompt_edit_is_refused_even_with_budgets_declared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, _problems, _printed = self.freeze(tmp, {"extraction": 256})
+            lines = (out / "items.jsonl").read_text(encoding="utf-8").splitlines()
+            row = json.loads(lines[0])
+            row["prompt"] = row["prompt"] + " "
+            lines[0] = json.dumps(row, ensure_ascii=False)
+            (out / "items.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            module_corpus.recompute(out)                    # a re-sealed manifest must not buy this a pass
+            with self.assertRaises(SystemExit) as caught:
+                module_corpus.load_corpus(out, parent=PARENT)
+            self.assertIn("differs from the parent's line in prompt", str(caught.exception))
+
+    def test_an_undeclared_budget_move_is_refused(self):
+        """The relaxed rule is only for a corpus that says it moved; the GLM subset's bytes stay under the old one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out, _problems, _printed = self.freeze(tmp, {"extraction": 256})
+            manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+            del manifest["budget_overrides"]
+            manifest.pop("manifest_sha256")
+            manifest["manifest_sha256"] = module_corpus.sha_text(json.dumps(manifest, sort_keys=True))
+            (out / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+            with self.assertRaises(SystemExit) as caught:
+                module_corpus.load_corpus(out, parent=PARENT)
+            self.assertIn("differs from the parent's line in max_tokens", str(caught.exception))
+
+    def test_it_never_rewrites_a_frozen_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out, _problems, _printed = self.freeze(tmp, {"extraction": 256})
+            with self.assertRaises(SystemExit) as caught:
+                module_corpus.rebudget(SUBSET, out, {"extraction": 512}, "scored-3-subset", parent=PARENT,
+                                       use_sandbox=False)
+            self.assertIn("never rewritten", str(caught.exception))
+
+
 class StateIsolation(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

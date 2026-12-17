@@ -13,6 +13,11 @@ unverifiable - so the corrections live here, beside the subset, and are said in 
     python3 ds4-scored-corpus.py --corpus bench-subset-40 --validate --no-sandbox # the same; coding items run in-process
     python3 ds4-scored-corpus.py --corpus bench-subset-40 --preflight --out ds4-scored-preflight8.json
     python3 ds4-scored-corpus.py --corpus bench-subset-40 --check-preflight ds4-scored-preflight8.json
+    python3 ds4-scored-corpus.py --corpus bench-subset-40 --rebudget extraction=256,reasoning=768 --out bench-subset-40-v2 --version scored-2-subset
+
+A re-freeze with `--rebudget` moves one field of an item line, `max_tokens`, and says so in the new manifest; every
+other byte of the parent's lines, and every answer line, is still required to be the parent's, which is what the
+lineage check below proves.
 
 An item is *covered* when its own checker was run over its gold answer, every `good` answer and every `bad` one
 (`khv-scored-score.py:selfcheck`): a checker that always passes is caught by the `bad` answers, one that always fails
@@ -33,7 +38,9 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -131,13 +138,28 @@ def check_against_parent(corpus_dir, manifest, items, answers, parent):
                     for row in [json.loads(l)]}
     parent_answers = {row["id"]: l for l in read_lines(parent / parent_manifest["answers_file"])
                       for row in [json.loads(l)]}
-    drift = []
+    # A later freeze of the same items may move one thing only - the token budget - and only if its manifest says so
+    # in `budget_overrides`.  Without that declaration the rule below is the original one, byte for byte, which is what
+    # keeps the GLM subset's lineage worth citing.
+    declares = bool(manifest.get("budget_overrides"))
+    drift, moved = [], {}
     for name, source in (("item", parent_items), ("answer", parent_answers)):
         for row, line in line_of(corpus_dir, manifest, name):
             if row["id"] not in source:
                 drift.append("%s %s is not in the parent corpus" % (name, row["id"]))
-            elif source[row["id"]] != line:
-                drift.append("%s %s differs from the parent's line" % (name, row["id"]))
+                continue
+            if source[row["id"]] == line:
+                continue
+            parent_row = json.loads(source[row["id"]])
+            fields = {k for k in set(parent_row) | set(row) if parent_row.get(k) != row.get(k)}
+            if declares and name == "item" and fields == {"max_tokens"}:
+                moved["%s -> %s" % (parent_row["max_tokens"], row["max_tokens"])] = \
+                    moved.get("%s -> %s" % (parent_row["max_tokens"], row["max_tokens"]), 0) + 1
+            elif fields:
+                drift.append("%s %s differs from the parent's line in %s"
+                             % (name, row["id"], ",".join(sorted(fields))))
+            else:
+                drift.append("%s %s is the parent's row reformatted, which is not its bytes" % (name, row["id"]))
     if drift:
         raise SystemExit("the subset is not the parent's bytes:\n  %s" % "\n  ".join(drift[:10]))
     tools = [n for n in manifest.get("files", {}) if n.endswith(".py")]
@@ -152,6 +174,10 @@ def check_against_parent(corpus_dir, manifest, items, answers, parent):
                  "scoring tools it depends on hash as frozen (the subset manifest carries %d of them)"
                  % (len(items), len(items), parent.name, parent_manifest["version"],
                     parent_manifest["manifest_sha256"][:16], len(frozen), len(tools)))
+    if moved:
+        notes.append("budget deviation, declared in this manifest: %d item lines differ from the parent's in "
+                     "max_tokens only (%s); no prompt, id, category or answer line moved"
+                     % (sum(moved.values()), ", ".join("%s x%d" % (k, v) for k, v in sorted(moved.items()))))
     linked = corpus_dir / "subset.json"
     if linked.exists():
         sub = json.loads(linked.read_text(encoding="utf-8"))
@@ -245,6 +271,128 @@ def validate(corpus_dir, use_sandbox=True, parent=PARENT_DEFAULT, rules_version=
     return len(problems)
 
 
+# ------------------------------------------------------------------ re-freezing the same items with new budgets
+BUDGET_FIELD = re.compile(r'("max_tokens": )(\d+)')
+
+
+def parse_budgets(text):
+    got = {}
+    for chunk in text.split(","):
+        if not chunk.strip():
+            continue
+        category, _, value = chunk.partition("=")
+        if not _ or not value.strip().isdigit():
+            raise SystemExit("--rebudget wants CATEGORY=TOKENS pairs, got %r" % chunk)
+        got[category.strip()] = int(value)
+    if not got:
+        raise SystemExit("--rebudget got no CATEGORY=TOKENS pairs")
+    return got
+
+
+def recompute(corpus_dir):
+    """Re-hash the files the manifest names and recompute that manifest's own digest, in place.
+
+    For a corpus this tool is *making*.  A frozen one should never see it: after this call the files match the manifest
+    again, and only the lineage against the parent can say whether the bytes are still the parent's - which is why
+    `--rebudget` runs `--validate` on what it wrote instead of trusting its own seal.
+    """
+    corpus_dir = Path(corpus_dir)
+    manifest = json.loads((corpus_dir / "manifest.json").read_text(encoding="utf-8"))
+    for name in manifest["files"]:
+        if not (corpus_dir / name).exists():
+            raise SystemExit("%s names %s, which is not there" % (corpus_dir / "manifest.json", name))
+        manifest["files"][name] = sha(corpus_dir / name)
+    manifest.pop("manifest_sha256", None)
+    manifest["manifest_sha256"] = sha_text(json.dumps(manifest, sort_keys=True))
+    write_json(corpus_dir / "manifest.json", manifest)
+    return manifest
+
+
+def budget_note(version, parent_version, parent_manifest, budgets_old, budgets_new, reason):
+    lines = ["", "", "## Budget revision - `%s` (%s)" % (version, time.strftime("%Y-%m-%d %H:%M:%S")), "",
+             "Prompts, ids, categories, gold answers and checkers here are the bytes of `%s` (manifest `%s…`), byte for "
+             "byte; the only field any item line differs in is `max_tokens`, and `manifest.json` declares that in "
+             "`budget_overrides`.  Everything above still holds, including how an item is asked and graded."
+             % (parent_version, parent_manifest[:16]), "",
+             "| category | tokens before | tokens now |", "| --- | --- | --- |"]
+    for category in CATEGORY_ORDER:
+        if category in budgets_new:
+            lines.append("| %s | %s | %d |" % (category, budgets_old.get(category, "-"), budgets_new[category]))
+    lines += ["", reason or "(no reason recorded)", ""]
+    return "\n".join(lines)
+
+
+def rebudget(corpus_dir, out, budgets, version, reason="", parent=PARENT_DEFAULT, use_sandbox=True):
+    """Freeze the same items with different per-category token budgets, and prove the budget is all that moved.
+
+    An item's token cap lives inside its own line, so a corpus that asks for more tokens cannot also be the parent's
+    bytes literally - which is the tension this resolves rather than ignores.  Lines whose budget does not change are
+    copied verbatim; lines whose budget does change have exactly that number substituted, and the result is re-parsed
+    and compared field by field before it is written.  The answers file is copied as bytes, `RULES.md` gets the table
+    above appended, and the new manifest names its parent in `budget_overrides` so the lineage check knows a deviation
+    is expected.  Then the new directory is validated as any corpus is: if a scorer does not discriminate on these
+    bytes, the freeze did not happen.
+    """
+    corpus_dir = Path(corpus_dir)
+    items, _answers, manifest, _notes = load_corpus(corpus_dir, parent=Path(parent))
+    if not manifest["version"].endswith("-subset"):
+        raise SystemExit("--rebudget re-freezes a subset; %s is %r" % (corpus_dir, manifest["version"]))
+    categories = {row["category"] for row in items}
+    unknown = sorted(set(budgets) - categories)
+    if unknown:
+        raise SystemExit("--rebudget names no item of this corpus in %s" % ", ".join(unknown))
+    out = Path(out)
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit("%s is not empty: a frozen corpus is never rewritten in place" % out)
+    out.mkdir(parents=True, exist_ok=True)
+    source = corpus_dir
+    (out / manifest["answers_file"]).write_bytes((source / manifest["answers_file"]).read_bytes())
+    moved, kept, lines = 0, 0, []
+    for row, line in line_of(corpus_dir, manifest, "item"):
+        want = int(budgets.get(row["category"], row["max_tokens"]))
+        if want == int(row["max_tokens"]):
+            lines.append(line)
+            kept += 1
+            continue
+        new, hits = BUDGET_FIELD.subn(lambda m: m.group(1) + str(want), line)
+        check = json.loads(new)
+        if hits != 1 or int(check["max_tokens"]) != want or {k: v for k, v in check.items()
+                                                             if k != "max_tokens"} != {k: v for k, v in row.items()
+                                                                                       if k != "max_tokens"}:
+            raise SystemExit("%s: refusing to write an item line whose fields other than max_tokens could have moved"
+                             % row["id"])
+        lines.append(new)
+        moved += 1
+    (out / manifest["items_file"]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    new_budgets = {**manifest.get("budgets", {}), **budgets}
+    note = budget_note(version, manifest["version"], manifest["manifest_sha256"], manifest.get("budgets", {}),
+                       budgets, reason)
+    rules = source / "RULES.md"
+    (out / "RULES.md").write_text((rules.read_text(encoding="utf-8") if rules.exists() else "") + note,
+                                  encoding="utf-8")
+    body = {k: v for k, v in manifest.items()
+            if k not in ("manifest_sha256", "files", "version", "created", "budgets")}
+    body.update({"version": version, "created": time.strftime("%Y-%m-%d %H:%M:%S"), "budgets": new_budgets,
+                 "budget_overrides": {"parent_version": manifest["version"],
+                                      "parent_manifest": manifest["manifest_sha256"],
+                                      "items_moved": moved, "items_unchanged": kept,
+                                      "budgets_before": manifest.get("budgets", {}), "budgets": new_budgets,
+                                      "reason": reason}})
+    body["files"] = {name: "" for name in manifest["files"]}
+    write_json(out / "manifest.json", body)
+    sealed = recompute(out)
+    subset = source / "subset.json"
+    if subset.exists():
+        ids = json.loads(subset.read_text(encoding="utf-8"))
+        ids["subset_manifest"] = sealed["manifest_sha256"]
+        ids["created"] = body["created"]
+        write_json(out / "subset.json", ids)
+    print("froze %s -> %s (%s, manifest %s): %d item lines kept verbatim, %d re-budgeted (%s); answers copied as bytes"
+          % (manifest["version"], out, version, sealed["manifest_sha256"][:16], kept, moved,
+             ", ".join("%s %s" % (c, budgets[c]) for c in CATEGORY_ORDER if c in budgets)))
+    return validate(out, use_sandbox=use_sandbox, parent=Path(parent))
+
+
 # ------------------------------------------------------------------ the preflight
 def select_preflight(items, per_category=PREFLIGHT_PER_CATEGORY):
     """Two items per category: the shortest prompts, ties broken by id.  No randomness, no hand-picking."""
@@ -270,6 +418,10 @@ def preflight_body(corpus_dir, per_category=PREFLIGHT_PER_CATEGORY):
             "corpus_manifest": manifest["manifest_sha256"], "corpus_items": len(items), "items": rows}
     body["preflight_sha256"] = sha_text(json.dumps(body, sort_keys=True))
     return body
+
+
+def write_json(path, body):
+    Path(path).write_text(json.dumps(body, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
 def write_preflight(corpus_dir, out, per_category=PREFLIGHT_PER_CATEGORY):
@@ -350,6 +502,11 @@ def main(argv=None):
     ap.add_argument("--rules-version", type=int, choices=sorted(scorer().RULES_AMENDMENTS),
                     help="grade with this rules version (default: the scorer's current one); every tool of one "
                          "analysis must pass the same value")
+    ap.add_argument("--rebudget", default="", metavar="CATEGORY=TOKENS,...",
+                    help="freeze the same items into a new directory with these per-category token budgets - the only "
+                         "field this writes - then validate what it wrote")
+    ap.add_argument("--version", default="", help="the version string for --rebudget's corpus (e.g. scored-2-subset)")
+    ap.add_argument("--reason", default="", help="why the budgets moved; recorded in the manifest and in RULES.md")
     args = ap.parse_args(argv)
     if args.validate:
         return 1 if validate(args.corpus, use_sandbox=not args.no_sandbox, parent=Path(args.parent),
@@ -360,7 +517,13 @@ def main(argv=None):
         return write_preflight(args.corpus, args.out, args.per_category)
     if args.check_preflight:
         return 1 if check_preflight(args.corpus, args.check_preflight) else 0
-    raise SystemExit("nothing asked: --validate, --preflight --out FILE, or --check-preflight FILE")
+    if args.rebudget:
+        if not args.out or not args.version:
+            raise SystemExit("--rebudget needs --out (a new corpus directory) and --version")
+        return 1 if rebudget(args.corpus, args.out, parse_budgets(args.rebudget), args.version, args.reason,
+                             parent=Path(args.parent), use_sandbox=not args.no_sandbox) else 0
+    raise SystemExit("nothing asked: --validate, --preflight --out FILE, --check-preflight FILE or --rebudget "
+                     "CATEGORY=TOKENS,... --out DIR --version VERSION")
 
 
 if __name__ == "__main__":
