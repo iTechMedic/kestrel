@@ -1,0 +1,68 @@
+{
+ "corpus": "bench-subset-40",
+ "corpus_items": 40,
+ "corpus_manifest": "f22f24e444b643e83defe5108232e1ca90ecbc3a23179f82c6d7ae1f97095ac3",
+ "corpus_version": "scored-1-subset",
+ "items": [
+  {
+   "category": "coding",
+   "check_kind": "unittests",
+   "id": "code-b38",
+   "max_tokens": 640,
+   "prompt_chars": 431
+  },
+  {
+   "category": "coding",
+   "check_kind": "unittests",
+   "id": "code-b39",
+   "max_tokens": 640,
+   "prompt_chars": 501
+  },
+  {
+   "category": "reasoning",
+   "check_kind": "numeric",
+   "id": "rsn-39",
+   "max_tokens": 384,
+   "prompt_chars": 230
+  },
+  {
+   "category": "reasoning",
+   "check_kind": "numeric",
+   "id": "rsn-40",
+   "max_tokens": 384,
+   "prompt_chars": 202
+  },
+  {
+   "category": "instruction",
+   "check_kind": "constraints",
+   "id": "ins-08",
+   "max_tokens": 320,
+   "prompt_chars": 269
+  },
+  {
+   "category": "instruction",
+   "check_kind": "constraints",
+   "id": "ins-22",
+   "max_tokens": 320,
+   "prompt_chars": 322
+  },
+  {
+   "category": "extraction",
+   "check_kind": "exact",
+   "id": "ext-15",
+   "max_tokens": 128,
+   "prompt_chars": 280
+  },
+  {
+   "category": "extraction",
+   "check_kind": "numeric",
+   "id": "ext-17",
+   "max_tokens": 128,
+   "prompt_chars": 306
+  }
+ ],
+ "per_category": 2,
+ "preflight_sha256": "c5d7e3e2d664d3cb06d042cf0e23671b72539a48ed9c1ec4e01e785c75a50403",
+ "rule": "the two shortest prompts in each category, ties broken by item id",
+ "version": "ds4-preflight-1"
+}
