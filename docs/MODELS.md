@@ -151,6 +151,11 @@ defaults to**. Its tables are DeepSeek's 1214 pair, whose file names and sizes a
 other contents: the setup reads a table's sha256 before it links one from another folder, so a 1017 installation
 beside a 1214 one never lends it the wrong tables ([ds4-exl3-packs.md](ds4-exl3-packs.md)).
 
+Files that were in the folder before the setup ran - one you moved there, an installation from an older version - are
+read back to the digest the manifest pins before any pack of them is built or an older pack is reused. That is once
+per installation (the 361.7 GB of an installed 1017 quant took 5.3 minutes on the Ryzen AI Max this is validated on),
+and after it the setup trusts the record of the digest, not the file's size.
+
 - **Any amount of memory:** the most-used experts go to the GPUs, the others are read in place from the model's files -
   from RAM where they fit, from the SSD otherwise. More VRAM and RAM is faster; keep the files on an NVMe SSD. The
   setup recommends a 256K context where your VRAM and RAM hold the model, 64K otherwise.

@@ -5062,7 +5062,8 @@ def incomplete(path: Path):
 
 def file_incomplete(m: dict, path: Path):
     """Why a download's file is not whole, or None when it is: a GGUF by its own tensor directory (incomplete), an
-    EXL3 model's file by its published size."""
+    EXL3 model's file by its published size.  Whole by size says nothing about what the bytes are - that is what a
+    digest is for (sha256_checked after a fetch, ds4_verify_pinned for a file that was there already)."""
     if "files" not in m:
         return incomplete(path)
     if not path.exists():
@@ -5105,6 +5106,18 @@ VERIFIED = ".maya-verified.json"     # in a model folder: for every file whose s
                                      # modification time and - since v1.2.19 - the digest that was accepted
 
 
+def remember_verified(path: Path, digest: str) -> None:
+    """Remember (VERIFIED) that path's bytes were checked as `digest`: its size and its modification time kept with
+    the digest, which is the only shape of the memory that can be believed again - see verified_record."""
+    st = path.stat()
+    book = read_json(path.parent / VERIFIED)
+    book[path.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest}
+    try:
+        (path.parent / VERIFIED).write_text(json.dumps(book, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def sha256_checked(path: Path, want) -> bool:
     """sha256_ok, read once: a file that matched is remembered (VERIFIED) with its size, its modification time and the
     digest that was accepted, and it is not read again while all three still answer to what is asked now.
@@ -5126,11 +5139,7 @@ def sha256_checked(path: Path, want) -> bool:
     got = sha256_of(path)
     if got not in wants:
         return False
-    book[path.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": got}
-    try:
-        (path.parent / VERIFIED).write_text(json.dumps(book, indent=1), encoding="utf-8")
-    except OSError:
-        pass
+    remember_verified(path, got)
     return True
 
 
@@ -10962,9 +10971,14 @@ def ds4_link_engram(d: Path, m: dict, models: Path, prev: dict):
             {}).get("model_dir")] if p]
     for name in (m.get("sources") or {}):
         dst = d / name
-        if dst.exists():
-            continue
         want = str(m["sha256"][name]).lower()
+        if dst.exists():
+            # (a table this folder holds already is the file the model reads, which is exactly where a wrong link of an
+            #  earlier setup hides: it is asked the question the model step will ask it, so nothing is packed on it)
+            if not verified_record(dst, want) and not sha256_checked(dst, want):
+                warn(f"{dst}: not this model's n-gram table - its sha256 is not the {want[:12]}… the manifest pins. "
+                     f"{ME} stops on it before the pack; delete it and run {ME} --download-model again")
+            continue
         for o in dict.fromkeys(x.resolve() for x in dirs if x.exists()):
             src = o / name
             if o == d.resolve() or not src.exists() or src.stat().st_size != m["files"][name]:
@@ -10990,6 +11004,34 @@ def ds4_link_engram(d: Path, m: dict, models: Path, prev: dict):
             break
 
 
+def ds4_verify_pinned(d: Path, m: dict) -> list:
+    """Why the files an EXL3 folder already holds are not the bytes its manifest pins, one line per file - and only a
+    digest asks that question.  A folder can be whole by size and still hold another model's file: the n-gram (Engram)
+    tables DeepSeek published for DeepSeek-V4.1-Flash-1214 and the pair Maya's EXL3 quants of 1017 read carry the same
+    two names (model-00047-of-00048.safetensors, model-00048-of-00048.safetensors) and the same two sizes to the byte
+    (101.5 and 101.5 GB), and a hard link - or a copy that keeps the time stamps - moves such a file from one model's
+    folder into the other's, where the record written before v1.2.19 says nothing about what it checked.  So every
+    pinned file that is here at its published size is read back unless VERIFIED still answers to the pinned digest: an
+    installation set up before the digest was kept pays one pass over its files - measured on the Ryzen AI Max this is
+    validated on: the 361.7 GB of an installed 1017 EXL3 quant in 5.3 min (1.15 GB/s, idle I/O class) - and every run
+    after it costs nothing.  What is missing or short is the download's own business (offer_download checks what it
+    fetches); nothing here moves or deletes a file - a folder with a foreign file in it stops here, naming it, before
+    a pack of it is built or an older pack of it is reused.  m: ds4_model's entry (its "files" and "sha256")."""
+    bad = []
+    for name, size in m["files"].items():
+        want = str(m["sha256"].get(name) or "").lower()
+        p = d / name
+        if not want or not p.is_file() or p.stat().st_size != size or verified_record(p, want):
+            continue                                  # (unpinned, absent, short, or believed: nothing to read)
+        say(f"  checking {name}'s sha256 ...")
+        got = sha256_of(p)
+        if got != want:
+            bad.append(f"{name}: {got[:12]}… where {want[:12]}… is pinned")
+        else:
+            remember_verified(p, got)
+    return bad
+
+
 def ds4_model_step(a, d: Path, m: dict, announce: bool = True):
     """The model's files in d (downloaded when they are not there): their list, or None when nothing was
     downloaded.  announce=False: the step heading was printed already."""
@@ -11010,6 +11052,13 @@ def ds4_model_step(a, d: Path, m: dict, announce: bool = True):
             warn(f"{d} is on a spinning hard disk: the engine reads experts and the Engram tables from it while it "
                  "answers - use an NVMe SSD (--models-dir)")
         return files
+    bad = ds4_verify_pinned(d, m)              # (whole by size is not the model's own bytes - see ds4_verify_pinned)
+    if bad:
+        fail(f"{d} holds {len(bad)} file{'' if len(bad) == 1 else 's'} that are not the bytes {m['repo']} @ "
+             f"{str(m['revision'])[:12]} publishes: " + "; ".join(bad[:3]) + ("" if len(bad) <= 3 else " …"),
+             f"delete the files named and run {ME} --download-model again: what is missing is fetched and checked "
+             "against the manifest, and nothing else in the folder is touched (deleting a linked table leaves the "
+             "folder it was linked from as it was)")
     conf = read_json(d / "config.json")
     method = (conf.get("quantization_config") or {}).get("quant_method")
     if conf.get("model_type") != "deepseek_v41" or method != "exl3":
