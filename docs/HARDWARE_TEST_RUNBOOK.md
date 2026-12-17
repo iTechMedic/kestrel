@@ -51,7 +51,10 @@ mkdir -p ~/kestrel-A ~/kestrel-B
 tar -xzf ~/kestrel-A.tgz -C ~/kestrel-A
 tar -xzf ~/kestrel-B.tgz -C ~/kestrel-B
 cd ~/kestrel-B && git status 2>/dev/null || echo "no .git (expected unless kestrel-git.tgz was copied)"
-python3 -m unittest tools.test_r9700_strix_regressions    # 10 tests, must pass before any build
+# maya.py imports jinja2, and the host's system python has none: an interpreter of our own, so a test-only
+# dependency never touches the box's system python or anything production runs on
+python3 -m venv ~/venvs/kestrel-test && ~/venvs/kestrel-test/bin/pip install jinja2
+~/venvs/kestrel-test/bin/python -m unittest tools.test_r9700_strix_regressions   # 16 tests, must pass before any build
 ```
 
 Model files are not transferred: the setup downloads them (stage 6), and `--llama-dir` /
@@ -252,7 +255,8 @@ Also run `examples/kestrel-ds4-r9700-8060s.json` (hand-maintained) with `exe`/pa
 GPU-free Python suites:
 
 ```sh
-python3 -m unittest tools.test_maya_hip tools.test_setup_ds4 tools.test_r9700_strix_regressions
+~/venvs/kestrel-test/bin/python -m unittest tools.test_maya_hip tools.test_setup_ds4 \
+    tools.test_r9700_strix_regressions                                    # 187 + 16 tests, all green on rig-01
 ```
 
 ## Stage 7 — baseline A vs patched B numerical parity
