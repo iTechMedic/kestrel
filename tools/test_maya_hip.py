@@ -490,7 +490,11 @@ class HipSetupTests(unittest.TestCase):
             "MAYA_GLM_SPLIT": "0", "MAYA_GLM_RESERVE_MB": "3072", "MAYA_GLM_RAM_HEADROOM_GB": "16",
             "MAYA_VRAM_RESERVE_SETUP_MB": "3072",   # (#1156: the reserve is the setup's own)
             "MAYA_GLM_PREFILL_SUB": "1024", "MAYA_GLM_PREFILL_MB": "4096",
-            "MAYA_GLM_SLOT_KEEP": "1"})              # (conversations outlive the engine: every GLM config)
+            "MAYA_GLM_SLOT_KEEP": "1",               # (conversations outlive the engine: every GLM config)
+            # (v1.2.14 turns these on by itself on gfx11/gfx12; the setup writes them off - an approximation stays
+            #  opt-in until it is measured to give the same greedy tokens, and the setup's own key is what does it)
+            "MAYA_GLM_HIP_SPLIT_HELPER": "0", "MAYA_GLM_PF_OUT_FP16": "0", "MAYA_GLM_PF_X_QUANT": "0",
+            "MAYA_GLM_PREFILL_F16_MOE": "0"})
         self.assertFalse(maya.hip_unified_memory(self.gpus[1]))
 
     def test_hip_build_enables_mmq_and_never_cuda(self):
