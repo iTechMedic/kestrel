@@ -238,16 +238,34 @@ def check_k_map(model: pathlib.Path, st: SafeTensors) -> int | None:
         raise SystemExit("%s: codebook %r, multiplier %r - the engine decodes mul1 (0x%X) alone" %
                          (path, km.get("codebook"), km.get("mul1_multiplier"), MUL1))
 
+    def widths(*vals):
+        """the set of widths among the values a map names for a kind; None when it names none."""
+        out = {int(v) for v in vals if isinstance(v, (int, str)) and str(v).lstrip("-").isdigit()}
+        return out or None
+
     def want(name: str):
         """the K the map allows for this matrix: one width, several where the map leaves the shape open (the drafter),
         None where the map says nothing about it."""
         if name.startswith("mtp."):
-            # (the drafter is the one region whose width the map does not pin to a kind, and the two EXL3 quants here
-            #  resolve it differently - measured on their own headers: exl3 1.6.5 (1017 at 2.25 bpw) puts mtp_bits on
-            #  the drafter's 1152 routed-expert matrices and head_bits on its 45 attention and shared-expert matrices;
-            #  exl3 1.6.7 (1214 at 2.9 bpw) puts mtp_bits on all 1198 of them.  So a drafter matrix is held to any
-            #  width the map declares for that region, and a matrix at a width the map never mentions still stops.)
-            return {int(km[m]) for m in ("mtp_bits", "head_bits") if km.get(m) is not None} or None
+            # (the drafter is the one region a map describes with a single field, and the two EXL3 quants here put
+            #  different matrices behind it - measured on their own shard headers.  mtp_bits names its ROUTED experts:
+            #  exl3 1.6.7 (1214 at 2.9 bpw) has 1152 of 1152 at K 4 = mtp_bits, exl3 1.6.5 (1017 at 2.25 bpw) has
+            #  1152 of 1152 at K 2, the width a map of that layout would name.  Those 1152 - the drafter's whole
+            #  expert lane, 96% of its 1198 trellis matrices - are held to mtp_bits exactly.  Its attention (36) and
+            #  shared experts (9) are at mtp_bits in the 1214 and at the base model's widths in the 1017 (attention 6,
+            #  shared 6), so those two kinds take mtp_bits or the width the map declares for the same kind in the
+            #  base layers - not any width the map happens to mention somewhere.  mtp.<l>.main_proj is a third case
+            #  (K 4 in both packs, and the 1017's layout shows no field of a map could name it: its mtp_bits would be
+            #  2, its head_bits 6): a matrix no field describes is left unchecked, pinned by a test, not guessed at.)
+            rest = ".".join(name.split(".")[2:-1])
+            mtp = km.get("mtp_bits")
+            if rest.startswith("ffn.experts."):
+                return mtp
+            if rest.startswith("attn."):
+                return widths(mtp, km.get("attn_default"), km.get("head_bits"))
+            if rest.startswith("ffn.shared_experts."):
+                return widths(mtp, *(km.get("shared") or {}).values())
+            return None
         if name.startswith("head."):
             return km.get("head_bits")
         parts = name.split(".")

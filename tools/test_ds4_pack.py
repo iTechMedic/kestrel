@@ -89,7 +89,9 @@ class KMap(unittest.TestCase):
             for matrix in ("ffn.shared_experts.w1", "ffn.shared_experts.w2", "attn.wq_a",
                            "attn.wo_a.slice.0", "main_proj"):
                 ks[f"mtp.{layer}.{matrix}.trellis"] = 4
-        self.assertEqual(self.check(km, ks), len(ks) - 3)
+        # (unchecked: the three layer-29 shared matrices, whose override says "mixed 4/5; infer from trellis", and
+        #  the drafter's two main_proj matrices, which no field of this map describes - see test_main_proj_...)
+        self.assertEqual(self.check(km, ks), len(ks) - 5)
         for name in ("mtp.0.ffn.experts.0.w1.trellis", "mtp.1.attn.wq_a.trellis",
                      "layers.0.attn.wkv.trellis", "layers.1.attn.wq_a.trellis"):
             with self.subTest(name=name), self.assertRaises(SystemExit):
@@ -103,7 +105,7 @@ class KMap(unittest.TestCase):
         ks = {"mtp.0.attn.wkv.trellis": 4, "mtp.0.attn.wo_a.slice.3.trellis": 4,
               "mtp.0.ffn.shared_experts.w1.trellis": 4, "mtp.0.ffn.experts.3.w2.trellis": 4,
               "mtp.1.main_proj.trellis": 4, "head.trellis": 6}
-        self.assertEqual(self.check(km, ks), len(ks))
+        self.assertEqual(self.check(km, ks), len(ks) - 1)   # (all but main_proj: the map names no width for it)
 
     def test_the_1017_exl3_drafter_keeps_head_bits_on_its_attention(self):
         """The other EXL3 quant on this box (the 1017 at 2.25 bpw, exl3 1.6.5), measured on its own headers: the
@@ -120,6 +122,54 @@ class KMap(unittest.TestCase):
             self.check(km, {**ks, "mtp.1.attn.wo_b.trellis": 3})
         self.assertIn("mtp.1.attn.wo_b.trellis: K 3, the map 2/6", str(e.exception))
         # (and that pack carries no exl3_k_map.json at all, so none of this is checked there - test_no_map)
+
+    # (the two maps a drafter rule has to satisfy, in the shape their quant's headers show: the 1214's own
+    #  (mtp_bits 4 = every drafter matrix, attn_default 5, head_bits 6, shared 4/5) and one written for the 1017's
+    #  layout (mtp_bits 2 on the experts, the base widths 6 on attention and shared, main_proj 4).  The 1017 repo
+    #  ships no exl3_k_map.json, so the second is a fixture: the rule must not be the reason one ever fails.)
+    K1214 = {**K_MAP, "attn_default": 5, "mtp_bits": 4, "head_bits": 6, "shared": {"0": 4, "1": 5}}
+    K1017 = {**K_MAP, "routed": {"0": 2, "1": 2}, "shared": {"0": 6, "1": 6},
+             "attn_default": 6, "mtp_bits": 2, "head_bits": 6}
+
+    def test_the_drafter_expert_lane_is_held_to_mtp_bits_alone(self):
+        """mtp_bits names the drafter's routed experts - measured 1152 of 1152 at that width in each of the two
+        quants - so an expert at any other width stops the pack.  head_bits is the width a drafter-wide rule let
+        through (the 1017's drafter attention really does sit at 6), which is exactly why the expert lane is checked
+        on its own and not against the drafter's whole vocabulary."""
+        for wrong in (6, 5, 3):   # head_bits, attn_default, a base routed width: none names the expert lane
+            with self.subTest(wrong=wrong), self.assertRaises(SystemExit) as e:
+                self.check(self.K1214, {"mtp.0.ffn.experts.3.w2.trellis": wrong})
+            self.assertIn("mtp.0.ffn.experts.3.w2.trellis: K %d, the map 4" % wrong, str(e.exception))
+
+    def test_a_1017_shaped_drafter_still_packs_against_its_own_map(self):
+        """The narrowing must not cost the other layout anything: experts at mtp_bits 2, attention and shared
+        experts at the base width 6, main_proj at 4 - every matrix such a map can describe agrees with it."""
+        ks = {f"mtp.{l}.ffn.experts.{e}.w1.trellis": 2 for l in (0, 1) for e in range(3)}
+        ks |= {f"mtp.{l}.attn.{m}.trellis": 6 for l in (0, 1) for m in ("wq_a", "wq_b", "wkv", "wo_b")}
+        ks |= {f"mtp.{l}.attn.wo_a.slice.{s}.trellis": 6 for l in (0, 1) for s in range(8)}
+        ks |= {"mtp.0.ffn.shared_experts.w1.trellis": 6, "mtp.0.main_proj.trellis": 4, "head.trellis": 6}
+        self.assertEqual(self.check(self.K1017, ks), len(ks) - 1)
+        with self.assertRaises(SystemExit):   # (strict there too: 6 is that map's head_bits, not its expert width)
+            self.check(self.K1017, {**ks, "mtp.1.ffn.experts.2.w1.trellis": 6})
+
+    def test_the_drafter_takes_a_width_of_its_own_kind(self):
+        """The relaxation is per kind, not "any width the map mentions": drafter attention takes mtp_bits or a base
+        attention width, drafter shared experts take mtp_bits or a base shared width - and a width the map names
+        only for BASE routed experts (3) stops either of them."""
+        ok = {"mtp.0.attn.wq_a.trellis": 4, "mtp.0.attn.wkv.trellis": 5, "mtp.0.attn.wo_b.trellis": 6,
+              "mtp.0.ffn.shared_experts.w1.trellis": 4, "mtp.0.ffn.shared_experts.w2.trellis": 5}
+        self.assertEqual(self.check(self.K1214, ok), len(ok))
+        for name in ("mtp.0.attn.wq_b.trellis", "mtp.0.ffn.shared_experts.w3.trellis"):
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.check(self.K1214, {**ok, name: 3})
+
+    def test_main_proj_is_outside_what_a_map_describes(self):
+        """mtp.<l>.main_proj is K 4 in both quants (measured) in drafters that hold 2 and 6 around it, so neither
+        map has a field that could name it; it is left unchecked instead of held to a neighbour's width.  Pinned so
+        that tightening it later is a decision made against a real map, not a surprise."""
+        for k in (4, 2, 6, 8):
+            with self.subTest(k=k):
+                self.assertEqual(self.check(self.K1017, {"mtp.0.main_proj.trellis": k}), 0)
 
     def test_numeric_shared_override(self):
         km = {**K_MAP, "shared_overrides": {"0": 5}}
