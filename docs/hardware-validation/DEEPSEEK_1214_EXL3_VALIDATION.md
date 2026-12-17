@@ -380,7 +380,9 @@ Inferred, and labelled as such wherever it appears:
 * Not tested, and the reason the route is only "optional": no quality suite of any kind (`glm_quality`,
   `hard_quality`, long-context recall, repetition, refusal) was run on this pack - this phase was not authorised
   to add inference beyond the seven Phase 2 prompts, so the only correctness evidence is the observed text in
-  §7; single rig, single ROCm build, thinking budget 400 as production sets it, no 65536-token stress.
+  §7; single rig, single ROCm build, thinking budget 400 as production sets it, no 65536-token stress.  The scored
+  comparison that would settle the route's standing is written up - harness audit, matched configuration, runtime
+  estimate - in `DS4_1214_ACCURACY_PLAN.md`, as a proposal: nothing in it has been run.
 * Release blockers, in the order they cost someone time:
   1. §9: greedy output of the EXL3 route is not repeatable start to start, cause unknown.  Until it is
      explained, no release note may describe EXL3 greedy output as reproducible, and any parity test on this
@@ -408,10 +410,10 @@ Inferred, and labelled as such wherever it appears:
      offset 11202, last at 110353945).  Nothing here explains the difference - the only synced file, `maya.py`, is
      not compiled into the binary - and no two builds can currently be shown equivalent except by running them
      (which is what §7's control does for 6 prompts, warm).
-  8. Seven commits sit unpushed on `integrate/upstream-f8cbd3e0` (`4e5973b3`, `b1b07030`, `42887032`,
-     `7d04a3a959`, `4fb1b44d`, `209dd152`, this document); pushing was out of scope.  The first of them is a
-     correctness fix in the installer (a taken-over check file inheriting another file's verified digest), so it
-     should not live only in this worktree.
+  8. Six commits sit unpushed on `integrate/upstream-f8cbd3e0` above `78cd9b6d` - `4e5973b3`, `b1b07030`,
+     `42887032`, `7d04a3a959`, `4fb1b44d`, `209dd152` - with this document's own commits after them; pushing was
+     out of scope.  The first of them is a correctness fix in the installer (a taken-over check file inheriting
+     another file's verified digest), so it should not live only in this worktree.
   9. Carried over, unchanged by this phase: the GLM H1 (peer-hop silent corruption) and H4 (start-to-start greedy
      divergence) drafts are still with upstream.
 
