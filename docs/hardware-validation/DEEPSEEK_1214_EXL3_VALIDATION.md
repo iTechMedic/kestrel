@@ -16,7 +16,7 @@ Nothing here is a claim about model quality unless it is marked as observed text
 | integration tree | `integrate/upstream-f8cbd3e0` @ `42887032` while the runs ran; `7d04a3a959` and its narrowing `209dd152` (both §5) and this document sit on top of it, unpushed |
 | engine binary | `rig-01:~/kestrel-build-f8cbd3e0-hip/maya-ds4`, sha256 `5ac524d2c4ca3a892dfdf803dd1ebeae22335195c671e78761b8943d15de202b`, `maya-ds4 1.2.19 (build 3a69cebd6fe5-dirty)`, linked 12-17 10:57:39 |
 | what that build is from | `~/kestrel-src-f8cbd3e0` checked out at `3a69cebd` (an ancestor of HEAD, upstream v1.2.19 `f8cbd3e0` plus the D1 masked-seq read) with `maya.py` replaced by the integration HEAD's copy: its sha256 starts `03e4d6617a1ba9b6`, equal to this worktree's `maya.py` at `42887032`.  "-dirty" in the version string is that replaced file. |
-| is it Phase 2's binary | no.  Phase 2 ran `be9506ddfacbd7efdcd8c81ce28aca24a7baebeb189874f7a29a68448d6595d6`.  The two were never compared byte for byte (different link, no `build-hip/maya-ds4` snapshot kept), so §7's control is the only statement this session can make about the rebuild. |
+| is it Phase 2's binary | no.  Phase 2 ran `be9506ddfacbd7efdcd8c81ce28aca24a7baebeb189874f7a29a68448d6595d6`.  This row was written before the comparison existed: the two have since been compared byte for byte (same size, 9,585,161 bytes apart - §12 blocker 7), and Phase 2's binary *is* kept, at `~/ds4-1214-exl3/maya-ds4.phase2-baseline` (§13).  The difference is what a non-reproducible build predicts (§12 blocker 7), so §7's control remains the only equivalence statement this session can make about the rebuild. |
 | front end | `~/kestrel/.venv` (production's own venv, tokenizers 0.23.3) running `serve/server.py` from `~/kestrel-src-f8cbd3e0`, `--profile-readonly`: the production expert profile is read and never written |
 | rig | rig-01, Fedora 45 kernel 7.3.9-300, ROCm 10.1; CUDA0 = R9700 32 GiB (`card1`/`renderD128`), CUDA1 = Ryzen AI 9 8060S iGPU (`card2`/`renderD129`, 124 GB of shared aperture) |
 | production | idle and untouched.  No `maya-ds4` process existed before, during or after any start; nothing listens on a serve port; no maya/kestrel systemd unit (system or user) is loaded; `~/kestrel` holds no file naming this model outside upstream's own checkout (its `docs/MODELS.md`, `README.md`, `tools/ds4/download.json` etc. dated 12-11); no `.env` under `~/kestrel` was modified today; every other folder under `~/models` keeps its old mtime (the 1214 GGUF at 12-16 20:18, the 1017 pair at 11-12, GLM at 11-24).  Writes went to the new model folder, `~/ds4-1214-exl3`, `~/ds4-1214-gguf-newexe` and nothing else. |
@@ -412,14 +412,21 @@ Inferred, and labelled as such wherever it appears:
      beside the installed copy, does not fit, so no future phase can verify this route from scratch on this box.
   7. Build reproducibility: Phase 2's engine binary and this phase's, both from `~/kestrel-src-f8cbd3e0` at
      `3a69cebd`, are the same size and differ in **9,585,161 of 110,353,976 bytes** (8.7 %, first difference at
-     offset 11202, last at 110353945).  Nothing here explains the difference - the only synced file, `maya.py`, is
-     not compiled into the binary - and no two builds can currently be shown equivalent except by running them
-     (which is what §7's control does for 6 prompts, warm).
+     offset 11202, last at 110353945).  Phase 6 read the build system, and that difference is expected rather than
+     unexplained: no `SOURCE_DATE_EPOCH` and no `-ffile-prefix-map` anywhere in `CMakeLists.txt` or `cmake/*.cmake`,
+     the version string embeds `__DATE__` and `__TIME__` (`src/ds4/ds4_model.cu:1901`), and the build version is
+     `git describe --dirty` (`cmake/qwen4moe.cmake:88`) - two links of one tree are not meant to agree byte for
+     byte.  Showing two builds equivalent still means running them (what §7's control does for 6 prompts, warm) or
+     pinning the binary, which is what the harness does: it refuses an engine whose sha256 is not the one it names.
+     Honouring `SOURCE_DATE_EPOCH` and dropping the compile-time stamps would close this, and needs a rebuild, which
+     no phase here was authorised to do.
   8. Twenty-one commits sit unpushed on `integrate/upstream-f8cbd3e0` above `78cd9b6d` - list them with
      `git log --oneline 78cd9b6d..HEAD`: the Phase 4 fixes and harness (`4e5973b3` … `4fb1b44d`), the Phase 5
      correctness pass (`7d04a3a9`, `209dd152`), the Phase 5 corpus, harness, report and 37 CPU tests
      (`519299c7` … `f85cecd9`, `5d0e5d31`), the run's raw evidence (`8177c533`), and this document's commits.
-     Pushing was out of scope every phase.  The oldest of them is a correctness fix in the installer (a taken-over
+     Counting from a mid-phase commit understates what is unpublished: measured from the publication frontier
+     `cb9bbef6` the same line is **35 commits** (Phase 6 audit), the fourteen earlier ones being the installer
+     integrity fixes and the packer checks before `78cd9b6d`.  Pushing was out of scope every phase.  The oldest of them is a correctness fix in the installer (a taken-over
      check file inheriting another file's verified digest), so it should not live only in this worktree.
   9. Carried over, unchanged by this phase: the GLM H1 (peer-hop silent corruption) and H4 (start-to-start greedy
      divergence) drafts are still with upstream.
@@ -469,13 +476,26 @@ production was idle before the first start and after the last.
 The frozen subset's budgets were written for a model that thinks.  With thinking off - which is what §12's route
 comparison needs, or the item's token budget is spent on a thinking block instead of on the answer - a reasoning
 item gets 384 tokens, and the preflight showed a 1214 chain of thought running past it.  So the run used
-`bench-subset-40-v2` (`scored-2-subset`, manifest `3262792173feb340…`, cut from `bench-corpus`, scored-2,
+`bench-subset-40-v2` (`scored-2-subset`, manifest `3262792173feb340…` as it stood during the runs, re-frozen to
+`8d1d03151241…` afterwards for the reason in the paragraph below, cut from `bench-corpus`, scored-2,
 `015d2904dd339bc7…`): the same forty items with 17 `max_tokens` values raised - six 128 to 256, eleven 384 to 768 -
 and no prompt, id, category, answer or checker moved.  `ds4-scored-corpus.py --rebudget` writes that one field, and
 the lineage check accepts a moved line only if the manifest declares `budget_overrides` **and** the set of differing
 fields is exactly `{max_tokens}`; without the declaration the original byte rule still fails the subset.  The five
 scoring tools it grades with hash as frozen, and the corpus validated 40/40 on the rig, sandbox grading, 14/14
 coding checkers executed, no scorer problem, before any model was asked anything.
+
+The corpus's own record was re-frozen after the runs, on 2026-12-17, because one sentence of that budget note named
+the machine the preflight ran on and this directory ships.  Nothing a score reads moved: `items.jsonl`
+(`e848c795b3569ee8…`) and `answers.jsonl` (`9d7fa518470fdccb…`) are byte-identical to the bytes all six starts ran
+on, and the budgets, counts, version, the 17 moved lines and the five scoring tools are the ones named above - the
+re-freeze ran the same `--rebudget` with the same pairs and the note reworded.  What moved is the manifest's own
+digest, since `manifest_sha256` covers its whole body and cannot be annotated: `3262792173feb340…` became
+`8d1d03151241…`, and `subset.json` was re-pointed in the same commit.  The six `start-summary.json` files in the
+run's evidence store therefore carry `corpus_manifest: 3262792173feb340…`, which is what the manifest was when they
+ran - a dated record, not a mismatch, because both digests describe the same forty prompts, budgets and answers.
+A reader checking the published corpus against a summary's `corpus_manifest` is checking the pre-re-freeze record;
+check `items.jsonl` and `answers.jsonl`, whose digests neither masking nor re-freezing moved.
 
 Consequence, stated plainly: the numbers below are comparable **between the two arms**, and not with Phase 1's GLM
 scores or with §7's six-prompt observations.
@@ -575,7 +595,14 @@ draft, as §9 insists: different model, different code, and here greedy at 32768
   reading is 590 MiB in all three starts, against 627-629 for the GGUF.  Phase 4's external sampler said 593 MiB and
   the engine's own checkpoints said 729 MiB for the same start; a matched, sampler-based measurement now lands on the
   sampler's number.  Both stay above the 256 MiB stop floor this run was required to keep, and swap was 0 in every
-  sample of every start - blocker 2 (the 1024 MiB reserve at 65536) is untouched by a 32768 run.
+  start.  What that does *not* buy, and where this section was wrong to say blocker 2 "is untouched by a 32768 run":
+  `--reserve-mib 1024` was asked for at 32768 too, and the engine came back 395-434 MiB short of it in all six starts
+  (590-629 MiB free at the layer card), while the learned keep-aside - the pack's `vram-late.txt`, copied into each
+  start's pack, with its ctx 32768 entries timed during Phase 4's runs - holds only 288-320 MiB.  The pack does not
+  leave 1024 MiB at this window either; the engine logs a warning and loads.  So the run was safe because the stop
+  floor held and nothing swapped, not because the reserve was met: it is unmet at both contexts.  That is why 32768
+  stays the shipped context and 65536 stays barred - the shortfall has to be closed at the engine or the layout, not
+  merely warned about.
 * **The counter's mechanism has a name now.**  Before the first start the driver printed `GPUReclaim` at 223 GiB with
   *nothing* running, and the meminfo fields accounted for 35.8 of 125.0 GiB, with total process RSS at 0.24 GiB.
   The missing ~89 GiB is the driver's TTM page pool, pinned by this box's kernel command line
@@ -624,8 +651,9 @@ ignore placement and start.
   thinking-on behaviour.
 * Three starts per arm.  The 21/40 divergence rate is measured; the claim that EXL3 *grades* stably is itself a
   three-start observation, and one of those starts did move a grade.
-* One rig, one ROCm build, one binary - the 8.7 % byte difference from Phase 2's build (blocker 7) is unresolved, so
-  these rates belong to `5ac524d2…` specifically, which every summary records.
+* One rig, one ROCm build, one binary - the 8.7 % byte difference from Phase 2's build is the build not being
+  reproducible by construction (§12 blocker 7, read in Phase 6) rather than an unexplained drift, and these rates
+  belong to `5ac524d2…` specifically, which every summary records.
 * Alternating order (A1 B1 A2 B2 A3 B3) spreads box drift over both arms; it does not prove drift absent, and the
   GGUF arm ran marginally faster on its later two starts (168.6 s against 174.5 s).
 * The harness's 37 CPU tests cover grading, corpus lineage including the re-budget rule, isolation of per-start state,
