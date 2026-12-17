@@ -130,6 +130,27 @@ their n-gram table differs, and the setup reads Maya's tables for every variant.
 table in Q8_0 or BF16 needs Maya's tables or one in Q6_K, Q5_K, IQ4_NL or MXFP8: the pack says so and names the option
 (`tools/ds4/pack_gguf.py --engram`).
 
+### DeepSeek-V4.1-Flash-1214 in LibertAIDAI's EXL3 (optional)
+
+[LibertAIDAI's EXL3 2.9 bpw of the 1214 checkpoint](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw)
+is the same EXL3 reading of the newer model that the 1017 quants above get: its 45 shards (211 GB) are read in place,
+DeepSeek's own 1214 n-gram tables (203 GB) are downloaded beside them, and its DSpark drafter and vision tower are
+inside its own shards - 414 GB of files, about 230 GB of VRAM + RAM, the same numbers as the 1017 2.9 bpw quant,
+because its `config.json` differs from theirs in one field the toolchain never reads. Name it:
+
+```sh
+./setup.sh --model deepseek-1214-exl3        # or: --model DeepSeek-V4.1-Flash-1214 --ds4-quant 1214-exl3
+```
+
+| Files | Size | Runs on |
+| --- | ---: | --- |
+| LibertAIDAI's EXL3 2.9 bpw (`deepseek-1214-exl3`): about 230 GB of VRAM + RAM | 414 GB, with DeepSeek's n-gram tables | Linux with NVIDIA RTX 30 / A100 or newer, and AMD |
+
+It is not in the setup's list and not on the Models page until the PC has it, so **Maya-XS stays what 1214 offers and
+defaults to**. Its tables are DeepSeek's 1214 pair, whose file names and sizes are the 1017 pair's to the byte with
+other contents: the setup reads a table's sha256 before it links one from another folder, so a 1017 installation
+beside a 1214 one never lends it the wrong tables ([ds4-exl3-packs.md](ds4-exl3-packs.md)).
+
 - **Any amount of memory:** the most-used experts go to the GPUs, the others are read in place from the model's files -
   from RAM where they fit, from the SSD otherwise. More VRAM and RAM is faster; keep the files on an NVMe SSD. The
   setup recommends a 256K context where your VRAM and RAM hold the model, 64K otherwise.

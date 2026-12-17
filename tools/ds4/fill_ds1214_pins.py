@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Fill revision, byte sizes, and sha256 pins in tools/ds4/download_1214.json from Hugging Face Hub.
+"""Fill revision, byte sizes, and sha256 pins in a DeepSeek-V4.1-Flash-1214 manifest from Hugging Face Hub.
 
 Usage:
-    python tools/ds4/fill_ds1214_pins.py [--revision main] [--dry-run] [--allow-missing]
+    python tools/ds4/fill_ds1214_pins.py [--manifest tools/ds4/download_1214.json] [--revision main]
+                                         [--dry-run] [--allow-missing]
 
 Reads LFS sha256 (lfs.oid) from the Hub tree API for large files and computes sha256 directly
 from the pinned resolve URL for small non-LFS files (such as .json manifests).
+
+Two manifest shapes are filled: a GGUF release's (quants.<quant>.files, its drafter's and vision's files, and the
+optional refusal-direction file, all in one repo) and an EXL3 quant's (files, the quant's own repo, plus engram, the
+n-gram tables, which live in another repo - DeepSeek's own checkpoint - and keep the revision they were pinned at).
 """
 from __future__ import annotations
 
@@ -77,6 +82,8 @@ def resolve_file_pin(repo: str, revision: str, rel_path: str, entry: dict,
 
 def _file_maps(manifest: dict) -> list[tuple[str, dict]]:
     maps: list[tuple[str, dict]] = []
+    if isinstance(manifest.get("files"), dict):        # (an EXL3 quant's manifest: its repo's own files)
+        maps.append(("files", manifest["files"]))
     for qname, q in (manifest.get("quants") or {}).items():
         if isinstance(q.get("files"), dict):
             maps.append((f"quants.{qname}.files", q["files"]))
@@ -109,6 +116,19 @@ def fill_manifest(manifest: dict, ref: str = "main", token: str | None = None,
             size, digest = resolve_file_pin(repo, sha, rel_path, entry, token=token, http_get=http_get)
             fmap[rel_path] = [size, digest]
             updated.append(rel_path)
+
+    eg = out.get("engram") or {}                       # (the n-gram tables: another repo, a folder of its own, and the
+    if isinstance(eg.get("files"), dict) and eg.get("repo"):   #  revision it was pinned at, not this release's ref)
+        sha_eg = str(eg.get("revision") or "main")
+        tree_eg = fetch_tree(eg["repo"], sha_eg, token=token, http_get=http_get)
+        for name in list(eg["files"]):
+            rel = f"{eg['folder']}/{name}" if eg.get("folder") else name
+            entry = tree_eg.get(rel)
+            if entry is None:
+                missing.append(f"{eg['repo']}/{rel}")
+                continue
+            eg["files"][name] = list(resolve_file_pin(eg["repo"], sha_eg, rel, entry, token=token, http_get=http_get))
+            updated.append(f"{eg['repo']}/{rel}")
 
     if missing and not allow_missing:
         raise RuntimeError("Missing files on Hub: " + ", ".join(missing))

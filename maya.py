@@ -759,13 +759,21 @@ DRAFTS = ("mtp", "dflash2")                        # the setup's drafting choice
 DS4 = "DeepSeek-V4.1-Flash-1017"
 DS4_1214 = "DeepSeek-V4.1-Flash-1214"
 DS4_1214_MANIFEST = ROOT / "tools" / "ds4" / "download_1214.json"
+# LibertAIDAI's EXL3 quant of the same 1214 model (tools/ds4/download_1214_exl3.json: its 45 shards, read in place, and
+# the two n-gram tables of DeepSeek's own 1214 checkpoint - the 1017 tables carry the same file names and the same sizes
+# to the byte, which is what ds4_link_engram's digest check stands guard over).  Optional: --ds4-quant 1214-exl3 installs
+# it, and the 1214 list shows it only on a PC that has it set up, so Maya-XS stays what the setup offers and defaults to
+# for 1214 (the owner, 16 Dec 2026).
+DS4_1214_EXL3 = "1214-exl3"
+DS4_1214_EXL3_MANIFEST = ROOT / "tools" / "ds4" / "download_1214_exl3.json"
+DS4_1214_EXL3_DIR = "DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw"
 # unsloth's GGUFs of DeepSeek-V4.1-Flash-1214 (download_1214.json's "unsloth": each pinned, its own n-gram table shard
 # left out - Maya's Q6_K tables, drafter and vision tower from Maya's 1214 repo instead, its "side"), in
 # <models>/DeepSeek-V4.1-Flash-1214-GGUF/<variant>.  Their tensor types are those of unsloth's 1017 files layer by layer.
 DS4_1214_UD = {"1214-gguf-q8": "UD-Q8_K_XL", "1214-gguf-q4": "UD-Q4_K_XL", "1214-gguf-iq1_s": "UD-IQ1_S",
                "1214-gguf-iq1_m": "UD-IQ1_M", "1214-gguf-iq2_xxs": "UD-IQ2_XXS", "1214-gguf-q2_k_xl": "UD-Q2_K_XL",
                "1214-gguf-iq3_xxs": "UD-IQ3_XXS", "1214-gguf-iq3_s": "UD-IQ3_S", "1214-gguf-q3_k_xl": "UD-Q3_K_XL"}
-DS4_1214_QUANTS = ("1214-maya-xs",) + tuple(DS4_1214_UD)
+DS4_1214_QUANTS = ("1214-maya-xs", DS4_1214_EXL3) + tuple(DS4_1214_UD)
 # the ones the 1214 list shows, below Maya's Maya-XS: all nine (the owner, 15 Dec 2026 08:24), smallest first - a ladder
 # of sizes by the VRAM + RAM each needs ("memory_gb")
 DS4_1214_UD_LISTED = ("1214-gguf-iq1_s", "1214-gguf-iq1_m", "1214-gguf-iq2_xxs", "1214-gguf-q2_k_xl", "1214-gguf-iq3_xxs",
@@ -785,7 +793,7 @@ DS4_MIN_CC = 70                                    # (V100 on: the experts' kern
 # shards + unsloth's MXFP8 shard of the Engram tables in <...-GGUF>/Engram), unsloth's GGUFs before their re-shard.
 DS4_GGUF_MANIFEST = ROOT / "tools" / "ds4" / "download_gguf.json"
 DS4_GGUF_PACK_TOOLS = ("tools/ds4/pack_gguf.py", "tools/ds4/chat_template.jinja")
-DS4_QUANTS = {"gguf-q8": "UD-Q8_K_XL", "gguf-q4": "UD-Q4_K_XL", "1214-maya-xs": "Maya-XS", "maya-s": "Maya-S", "maya-m": "Maya-M", "maya-xs": "Maya-XS",
+DS4_QUANTS = {"gguf-q8": "UD-Q8_K_XL", "gguf-q4": "UD-Q4_K_XL", "1214-maya-xs": "Maya-XS", DS4_1214_EXL3: "EXL3 2.9bpw", "maya-s": "Maya-S", "maya-m": "Maya-M", "maya-xs": "Maya-XS",
               "exl3-2.25": "EXL3 2.25bpw", "exl3": "EXL3 2.9bpw", "exl3-3.5": "EXL3 3.5bpw", "abliterated-128g": "Mix-128G",
               "abliterated-256g": "Mix-256G", "gguf-iq1_s": "UD-IQ1_S", "gguf-iq1_m": "UD-IQ1_M",
               "gguf-iq2_xxs": "UD-IQ2_XXS", "gguf-q2_k_xl": "UD-Q2_K_XL", "gguf-iq3_xxs": "UD-IQ3_XXS",
@@ -835,6 +843,10 @@ DS4_225 = DS4 + "-EXL3-2.25bpw"                     # ... and in turboderp's at 
 # DeepSeek's BF16 one (the vision folder a GGUF install makes, ds4_exl3_vision_step) is packed in its place
 DS4_EXL3 = {"exl3": {"bits": "2.9", "by": "LibertAIDAI", "manifest": DS4_MANIFEST, "weights_gb": 211,
                      "memory_gb": DS4_MEMORY_GB, "dir": DS4},
+            # the same EXL3 reading of DeepSeek-V4.1-Flash-1214: the weights are the same size, so the memory that holds
+            # them is DS4_MEMORY_GB as well; its n-gram tables (203 GB) are read from the SSD as every quant's
+            DS4_1214_EXL3: {"bits": "2.9", "by": "LibertAIDAI", "manifest": DS4_1214_EXL3_MANIFEST, "weights_gb": 211,
+                            "memory_gb": DS4_MEMORY_GB, "dir": DS4_1214_EXL3_DIR},
             "exl3-3.5": {"bits": "3.5", "by": "LibertAIDAI", "manifest": ROOT / "tools" / "ds4" / "download-3.5bpw.json",
                          "weights_gb": 258, "memory_gb": 280, "dir": DS4_35},
             "exl3-2.25": {"bits": "2.25", "by": "turboderp", "manifest": ROOT / "tools" / "ds4" / "download-2.25bpw.json",
@@ -3082,12 +3094,14 @@ def check_pc(a, family: str = "glm", gguf: bool = False, ds4_quant: str = "exl3"
                      "SSD (more RAM is faster)")
         elif vram + total < DS4_EXL3.get(ds4_quant, DS4_EXL3["exl3"])["memory_gb"]:
             q = DS4_EXL3.get(ds4_quant, DS4_EXL3["exl3"])
-            warn(f"{msg}; with {vram:.0f} GB of VRAM that is below the ~{q['memory_gb']} GB that hold all of {DS4}'s "
+            warn(f"{msg}; with {vram:.0f} GB of VRAM that is below the ~{q['memory_gb']} GB that hold all of "
+                 f"{ds4_named(ds4_quant)}'s "
                  f"{q['weights_gb']} GB of weights at {q['bits']} bits, so the experts that do not fit are read from the "
                  "model's files on the SSD, much slower (2.9 bits, one RTX 3090 and 64 GB measured: prompts ~50 "
                  "tokens/s, answers ~4-5 tokens/s). More GPUs (--gpus) or RAM make it faster")
         else:
-            ok(msg + f"; with {vram:.0f} GB of VRAM that holds {DS4} at {DS4_EXL3.get(ds4_quant, DS4_EXL3['exl3'])['bits']} bits")
+            ok(msg + f"; with {vram:.0f} GB of VRAM that holds {ds4_named(ds4_quant)} at "
+                     f"{DS4_EXL3.get(ds4_quant, DS4_EXL3['exl3'])['bits']} bits")
         if len(chosen) % 2 or len({round(g["vram_gb"]) for g in chosen}) > 1:
             ok("tensor parallel pairs equal GPUs: a GPU without an equal neighbour runs its layers alone")
     elif hy4 or ik2 or family == "qwen4moe":   # (Hy4, Qwen4: the experts not in VRAM read in place; Inkling 2: all in VRAM)
@@ -9845,6 +9859,20 @@ def ds4_is_1214(quant: str | None) -> bool:
     return str(quant or "") in DS4_1214_QUANTS
 
 
+def ds4_named(quant: str | None = None) -> str:
+    """The name of the model a DeepSeek quant's files are of: {DS4_1214} for its files, {DS4} for the rest (what a
+    message to the user should say, since both models' quants are offered by the same setup)."""
+    return DS4_1214 if ds4_is_1214(quant) else DS4
+
+
+def ds4_1214_gguf(quant: str | None) -> bool:
+    """Whether a quant is one of the GGUFs of DeepSeek-V4.1-Flash-1214 - Maya's own or unsloth's - whose drafter, vision
+    tower and Q6_K n-gram tables come from Maya's 1214 repo (download_1214.json).  An EXL3 quant of the same model
+    (DS4_1214_EXL3) is not one: it carries its own drafter and vision tower in its shards and reads DeepSeek's own
+    n-gram tables, so it is asked for by ds4_is_1214 alone."""
+    return ds4_is_1214(quant) and str(quant) not in DS4_EXL3
+
+
 def ds4_1214_ud(quant: str | None) -> bool:
     """Whether a DeepSeek quant key is one of unsloth's GGUFs of DeepSeek-V4.1-Flash-1214 (download_1214.json's
     "unsloth")."""
@@ -9988,6 +10016,14 @@ def choose_ds4_1214_quant(a, prev: dict) -> str:
         if k == "1214-maya-xs":
             gb, about = ds4_gguf_model(k)["download_gb"], ("Maya's own quant: experts in ~1.6 bits, dense Q6_K, n-gram "
                                                             "tables Q6_K, its own 2-bit drafter, ~121 GB in memory")
+        elif k in DS4_EXL3:                             # (LibertAIDAI's EXL3 of this model: its own manifest, its own
+            mk = ds4_model(k)                           #  drafter and vision tower, and DeepSeek's own n-gram tables)
+            tab = sum(v for n, v in mk["files"].items() if n in mk["sources"]) / 1e9
+            gb, about = mk["download_gb"], (f"LibertAIDAI's EXL3 at {DS4_EXL3[k]['bits']} bits, read in place from its "
+                                            f"safetensors, its DSpark drafter and vision tower inside it; about "
+                                            f"{sizes[k]:.0f} GB of VRAM + RAM hold it, plus DeepSeek's {tab:.0f} GB of "
+                                            "n-gram tables read from the SSD; the EXL3 reader: Linux with NVIDIA RTX 30 "
+                                            "/ A100 or newer, or AMD")
         else:
             mk = ds4_gguf_model(k)
             gb = mk["download_gb"] - mk["files"].get(ds4_own_table(k) or "", 0) / 1e9 + tables
@@ -10023,7 +10059,7 @@ def _ds4_pin_ready(revision: str | None, files: dict | None) -> bool:
 
 def ds4_maya_published(quant: str) -> bool:
     """Whether Maya's quant of DeepSeek has its pinned files ready (1017: download_gguf.json; 1214: download_1214.json)."""
-    if ds4_is_1214(quant):
+    if ds4_1214_gguf(quant):
         man = read_json(DS4_1214_MANIFEST)
         q = (man.get("quants") or {}).get(DS4_QUANTS[quant]) or {}
         return _ds4_pin_ready(man.get("revision"), q.get("files"))
@@ -10045,7 +10081,7 @@ def ds4_gguf_model(quant: str) -> dict:
                 "repo": un["repo"], "revision": un["revision"], "folder": DS4_QUANTS[quant],
                 "files": {k: v[0] for k, v in files.items()}, "sha256": {k: v[1] for k, v in files.items()},
                 "download_gb": sum(v[0] for v in files.values()) / 1e9, "earlier": [], "tables": []}
-    if ds4_is_1214(quant):
+    if ds4_1214_gguf(quant):
         man = read_json(DS4_1214_MANIFEST)
         q = (man.get("quants") or {}).get(DS4_QUANTS[quant]) or {}
         if not _ds4_pin_ready(man.get("revision"), q.get("files")):
@@ -10260,8 +10296,8 @@ def ds4_quant_drafter(quant: str) -> dict | None:
     if ds4_1214_ud(quant):                             # (unsloth's 1214 GGUFs: Maya's 1214 drafter)
         return ds4_1214_side("drafter")
     if quant not in DS4_MAYA:
-        return None
-    if ds4_is_1214(quant):
+        return None                                    # (an EXL3 quant drafts with the MTP block in its own shards)
+    if ds4_1214_gguf(quant):
         man = read_json(DS4_1214_MANIFEST)
         dr = ((man.get("quants") or {}).get(DS4_QUANTS[quant]) or {}).get("drafter") or {}
         if not dr.get("json") or not _ds4_pin_ready(man.get("revision"), dr.get("files")):
@@ -10287,7 +10323,7 @@ def ds4_drafter_step(a, d: Path, quant: str | None = None) -> bool:
     the GGUF path's formats (tools/ds4/drafter_pack.py: dspark.bin) - its three shards are removed after that.  A quant
     with its own drafter (ds4_quant_drafter) gets that one instead.  False: not there (not downloaded): the model runs
     without it."""
-    if ds4_is_1214(quant):
+    if ds4_1214_gguf(quant):
         own = ds4_quant_drafter(quant)
         if own is None:
             warn(f"the {DS4_1214} DSpark drafter is not pinned yet: the model runs without it")
@@ -10443,7 +10479,7 @@ def ds4_vision_step(a, pc: dict, d: Path, mmproj: bool = False, v: Path | None =
     if not os.access(existing(v), os.W_OK):
         warn(f"{existing(v)} is not writable: no vision tower, the model reads text only")
         return False
-    if ds4_is_1214(quant):
+    if ds4_1214_gguf(quant):
         m = ds4_vision_1214_model(quant)
         if m is None:
             warn(f"the {DS4_1214} vision tower is not pinned yet: the model reads text only")
@@ -10506,7 +10542,7 @@ def choose_ds4_quant(a, prev: dict) -> str:
     exl3_ok = hip or not ccs or max(ccs) >= DS4_MIN_CC
     before = (prev.get("installer") or {}).get("ds4_quant")
     keys = maya + list(DS4_ABL) + list(DS4_UD_LISTED) + [
-        k for k in DS4_QUANTS if k not in DS4_MAYA + DS4_ABL + DS4_UD_LISTED + tuple(DS4_1214_UD) and (exl3_ok or k not in DS4_EXL3)
+        k for k in DS4_QUANTS if k not in DS4_MAYA + DS4_ABL + DS4_UD_LISTED + DS4_1214_QUANTS and (exl3_ok or k not in DS4_EXL3)
                                    and (k not in DS4_BY_HAND + DS4_UD or k == before)]   # (a chosen-by-hand one: only where it is installed)
     abl = ds4_abl_recommended(hip)
     # Maya's quants by this PC's VRAM + RAM (fit_recommendation): no larger than Maya-S (the first listed), the cache
@@ -10585,7 +10621,7 @@ def ds4_memory_gb(quant: str) -> float:
     if ds4_1214_ud(quant):                             # (its files but its own table shard)
         q = ds4_1214_ud_entry(quant)
         return float(q.get("memory_gb") or sum(v[0] for v in (q.get("files") or {}).values()) / 1e9 or DS4_MEMORY_GB)
-    if ds4_is_1214(quant):
+    if ds4_1214_gguf(quant):
         man = read_json(DS4_1214_MANIFEST)
         q = (man.get("quants") or {}).get(DS4_QUANTS.get(quant)) or {}
         return float(q.get("memory_gb") or 121)
@@ -10876,9 +10912,9 @@ def ds4_model(quant: str = "exl3") -> dict:
     if not man.get("files") or not eg.get("files"):
         fail(f"{q['manifest']} is missing or damaged", f"restore it (git checkout tools/ds4/{q['manifest'].name})")
     both = {**man["files"], **eg["files"]}
-    return {"about": f"{DS4} in {q['by']}'s EXL3 quant at {q['bits']} bits per weight (with its DSpark drafter" +
-                     (")" if q.get("tower") else " and vision tower)") + ", and the two Engram tables of DeepSeek's "
-                     "base repo", "format": "ds4",
+    return {"about": f"{man.get('name') or DS4} in {q['by']}'s EXL3 quant at {q['bits']} bits per weight (with its "
+                     "DSpark drafter" + (")" if q.get("tower") else " and vision tower)") + ", and the two Engram tables "
+                     "of DeepSeek's base repo", "format": "ds4",
             "repo": man["repo"], "revision": man["revision"], "folder": "",
             "files": {k: v[0] for k, v in both.items()}, "sha256": {k: v[1] for k, v in both.items()},
             "sources": {k: (eg["repo"], eg["revision"]) for k in eg["files"]},

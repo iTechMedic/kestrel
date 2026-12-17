@@ -47,6 +47,10 @@ MTP (DSpark) experts with the `mcg` codebook. To run it:
 1. `python tools/ds4/reorder.py --model <folder>` - its shards 3-42 (main) and 44-46 (drafter) hold experts.
 2. Replace its Engram shards `model-00047-of-00048.safetensors` / `model-00048-of-00048.safetensors` with DeepSeek's
    FP8 ones from `deepseek-ai/DeepSeek-V4.1-Flash-1017` (the same tables the 2.9 / 3.5 bpw setup already downloads).
+   DeepSeek's 1214 checkpoint publishes its tables under these same two names and the same sizes to the byte, and other
+   contents; a 1214 quant reads `deepseek-ai/DeepSeek-V4.1-Flash-1214`'s pair instead. A link from one model's folder
+   into another's is offered only to a file whose sha256 is the one that model's manifest pins, so a folder of 1017
+   tables does not silently become a 1214 install's.
 3. `python tools/ds4/fp8_dense.py --model <folder>` - the FP8 dense weights as `maya-dense-bf16.safetensors`.
 4. `python tools/ds4/pack.py --model <folder>`, then `--model-dir <folder>` in the setup.
 
