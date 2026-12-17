@@ -4,6 +4,7 @@ is checked against once, and the setup building such a pack again; no GPU, netwo
 
     python -m unittest tools.test_maya_pack_guard
 """
+import json
 import os
 from pathlib import Path
 import sys
@@ -58,11 +59,50 @@ class PackGuardTests(unittest.TestCase):
         import hashlib
         want = hashlib.sha256(self.shards[0].read_bytes()).hexdigest()
         self.assertTrue(maya.sha256_checked(self.shards[0], want))
-        with patch.object(maya, "sha256_ok", side_effect=AssertionError("read again")):
-            self.assertTrue(maya.sha256_checked(self.shards[0], want))
+        with patch.object(maya, "sha256_of", side_effect=AssertionError("read again")):
+            self.assertTrue(maya.sha256_checked(self.shards[0], want))            # (the record binds this very digest)
+            self.assertTrue(maya.sha256_checked(self.shards[0], [want.upper()]))  # (asked for in caps: still the same)
         with open(self.shards[0], "ab") as f:            # changed: read again, and no longer the published file
             f.write(b"x")
         self.assertFalse(maya.sha256_checked(self.shards[0], want))
+
+    def test_a_record_of_other_bytes_is_no_check(self):
+        """The record says these bytes were the published file. If it names a digest nobody is asking for - because the
+        file under that name is now the other model's file of the same name and the same size, moved in by a link or a
+        copy that kept the time stamps - the file is read again, and only a file that hashes to the digest wanted is
+        taken, with the record rewritten to name it."""
+        import hashlib
+        p = self.d / "model-00047-of-00048.safetensors"
+        p.write_bytes(b"the 1214 table")
+        st = p.stat()
+        (self.d / maya.VERIFIED).write_text(json.dumps(                                # checked as the other file
+            {p.name: {"size": st.st_size, "mtime_ns": st.st_mtime_ns,
+                      "sha256": hashlib.sha256(b"the 1017 table").hexdigest()}}, indent=1), encoding="utf-8")
+        want = hashlib.sha256(b"the 1214 table").hexdigest()
+        with patch.object(maya, "say"):
+            self.assertTrue(maya.sha256_checked(p, want))                              # (read again: and it is right)
+        self.assertEqual(json.loads((self.d / maya.VERIFIED).read_text())[p.name]["sha256"], want)
+        with patch.object(maya, "say"):
+            self.assertFalse(maya.sha256_checked(p, hashlib.sha256(b"the 1017 table").hexdigest()))
+
+    def test_a_record_that_names_no_digest_is_no_check(self):
+        """A record of the size and the time only, as the setups before v1.2.19 wrote: not evidence of what was read,
+        so the file is hashed once more - and the record that comes out of it names the digest."""
+        import hashlib
+        p = self.d / "model-00048-of-00048.safetensors"
+        p.write_bytes(b"the 1214 table")
+        st = p.stat()
+        (self.d / maya.VERIFIED).write_text(json.dumps(                                # size and time, no digest
+            {p.name: {"size": st.st_size, "mtime_ns": st.st_mtime_ns}}, indent=1), encoding="utf-8")
+        want = hashlib.sha256(b"the 1214 table").hexdigest()
+        reads = []
+        def count(path):
+            reads.append(path.name)
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        with patch.object(maya, "sha256_of", side_effect=count), patch.object(maya, "say"):
+            self.assertTrue(maya.sha256_checked(p, want))
+        self.assertEqual(reads, [p.name])
+        self.assertEqual(json.loads((self.d / maya.VERIFIED).read_text())[p.name]["sha256"], want)
 
     def test_setup_builds_a_stale_pack_again(self):
         built = []

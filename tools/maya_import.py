@@ -92,20 +92,21 @@ def find(folder: Path, catalog: list, progress=None, hashing=None) -> dict:
         digest = sha256_of(real, hashing)
         hits = [e for e in by_sha.get(digest, []) if e["size"] in (None, size)]
         if hits:
-            found.append((path, real, size, hits))
+            found.append((path, real, size, digest, hits))
         else:
             unmatched.append((path, size))
     return {"found": found, "unmatched": unmatched}
 
 
 def choose(found: list) -> tuple:
-    """Where each found file goes: ([(found path, real path, size, [entries to place])], [(path, [labels])] for the
-    files shared by several models that no model of the folder claims).  A hash several models list (a shared vision
-    file) goes to the models the folder holds other files of; with none it is only placed when exactly one lists it."""
-    labels_with_big = {e["label"] for _, _, size, hits in found if size >= SHARED_SMALL and len(hits) == 1
+    """Where each found file goes: ([(found path, real path, size, the sha256 that matched, [entries to place])],
+    [(path, [labels])] for the files shared by several models that no model of the folder claims).  A hash several
+    models list (a shared vision file) goes to the models the folder holds other files of; with none it is only placed
+    when exactly one lists it."""
+    labels_with_big = {e["label"] for _, _, size, _, hits in found if size >= SHARED_SMALL and len(hits) == 1
                        for e in hits}
     placed, shared, taken = [], [], set()
-    for path, real, size, hits in found:
+    for path, real, size, digest, hits in found:
         every = hits
         if len({e["label"] for e in hits}) > 1:
             hits = [e for e in hits if e["label"] in labels_with_big]
@@ -116,7 +117,7 @@ def choose(found: list) -> tuple:
         if key in taken:                       # (a second copy of the same file in the folder)
             continue
         taken.add(key)
-        placed.append((path, real, size, hits))
+        placed.append((path, real, size, digest, hits))
     return placed, shared
 
 
@@ -127,19 +128,22 @@ def same_drive(a: Path, b: Path) -> bool:
         return False
 
 
-def record(dest: Path) -> None:
-    """dest's sha256 matched: remember it as maya.py does (its size and modification time), so it is not read again."""
+def record(dest: Path, sha: str) -> None:
+    """dest's sha256 matched: remember it as maya.py does (its size, its modification time and the digest that was
+    accepted), so it is not read again - and so that the record says *which* bytes were checked.  Size and time alone
+    would let a later file of the same length and time, of other contents, inherit the check: the n-gram tables of
+    DeepSeek-V4.1-Flash-1017 and of -1214 are the same size to the byte."""
     book_path = dest.parent / VERIFIED
     try:
         book = json.loads(book_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         book = {}
     st = dest.stat()
-    book[dest.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
+    book[dest.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": sha}
     book_path.write_text(json.dumps(book, indent=1), encoding="utf-8")
 
 
-def place(path: Path, real: Path, size: int, entries: list, models: Path, copy: bool, say) -> dict:
+def place(path: Path, real: Path, size: int, digest: str, entries: list, models: Path, copy: bool, say) -> dict:
     """Put one found file at its place(s) in the models folder: moved when it can be (same drive, no link), else
     copied when copy says so (the original stays).  Returns {"moved": n, "copied": n, "skipped": [text]}."""
     out = {"moved": 0, "copied": 0, "skipped": []}
@@ -152,7 +156,7 @@ def place(path: Path, real: Path, size: int, entries: list, models: Path, copy: 
             except OSError:
                 same = False
             if same:
-                record(dest)
+                record(dest, digest)
                 continue
             out["skipped"].append(f"{e['rel']} is there already ({dest.stat().st_size:,} bytes); not replaced "
                                   f"(move it away to use {path.name})")
@@ -180,7 +184,7 @@ def place(path: Path, real: Path, size: int, entries: list, models: Path, copy: 
                 out["skipped"].append(f"{path.name}: not copied to {dest} ({exc})")
                 continue
             out["copied"] += 1
-        record(dest)
+        record(dest, digest)
         first = first or dest
     return out
 
@@ -189,7 +193,7 @@ def report_lines(catalog: list, placed: list, models: Path) -> tuple:
     """(have, missing): per model the files found in this run or there before -> [(label, [present names], [missing
     names])] for the models at least one file of which was found."""
     got = {}
-    for _, _, _, hits in placed:
+    for _, _, _, _, hits in placed:
         for e in hits:
             got.setdefault(e["label"], set()).add(e["rel"])
     have, missing = [], []

@@ -202,28 +202,27 @@ class Quant35(unittest.TestCase):
     def test_engram_linked(self):
         tmp = Path(tempfile.mkdtemp())
         man = json.loads(maya.DS4_EXL3["exl3-3.5"]["manifest"].read_text(encoding="utf-8"))
-        for i, k in enumerate(sorted(man["engram"]["files"])):
-            man["engram"]["files"][k][0] = 3 + i               # (tiny stand-ins for the 101 GB tables)
-        p = tmp / "download-3.5bpw.json"
+        for i, k in enumerate(sorted(man["engram"]["files"])):      # (tiny stand-ins for the 101 GB tables, the manifest
+            man["engram"]["files"][k] = [3 + i, hashlib.sha256(b"x" * (3 + i)).hexdigest()]   #  pinned to what their
+        p = tmp / "download-3.5bpw.json"                             #  few bytes actually are)
         p.write_text(json.dumps(man), encoding="utf-8")
         models = tmp / "models"
         with patch.dict(maya.DS4_EXL3, {"exl3-3.5": dict(maya.DS4_EXL3["exl3-3.5"], manifest=p)}):
             m = maya.ds4_model("exl3-3.5")
             have = models / maya.DS4
             have.mkdir(parents=True)
-            book = {}
             for n in m["sources"]:
-                (have / n).write_bytes(b"x" * m["files"][n])
-                st = (have / n).stat()
-                book[n] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
-            (have / maya.VERIFIED).write_text(json.dumps(book))
+                (have / n).write_bytes(b"x" * m["files"][n])         # (no record there: the link reads the bytes itself)
             d = models / maya.DS4_35
-            with patch.object(maya, "ok", lambda *x: None), patch.object(maya, "configs", return_value=[]):
+            with patch.object(maya, "ok", lambda *x: None), patch.object(maya, "say", lambda *x: None), \
+                    patch.object(maya, "warn", lambda *x: None), patch.object(maya, "configs", return_value=[]):
                 maya.ds4_link_engram(d, m, models, {})
             for n in m["sources"]:
                 self.assertTrue(Path.samefile(d / n, have / n))   # (a hard link, not a copy)
                 self.assertIsNone(maya.file_incomplete(m, d / n))
-            self.assertEqual(json.loads((d / maya.VERIFIED).read_text()), book)
+                # (both folders now record the file as the digest that was accepted - the link's check holds in both)
+                self.assertEqual(json.loads((d / maya.VERIFIED).read_text())[n]["sha256"], m["sha256"][n])
+                self.assertEqual(json.loads((have / maya.VERIFIED).read_text())[n]["sha256"], m["sha256"][n])
 
 
 class Quant225(unittest.TestCase):
@@ -1040,36 +1039,56 @@ class Gguf(unittest.TestCase):
             self.assertIsNone(maya.ds4_upgrade_from(m, d))     # (v2 whole: nothing to upgrade)
             self.assertIsNone(maya.ds4_earlier(m, d))
 
+    def dupes(self, root: Path, left: bytes, right: bytes) -> tuple:
+        """Maya-XS's folder with its old table shards (left), the shared Engram-Q6_K folder the v2 pack reads (right),
+        and that pack; each folder records the files it holds as the digest its own bytes have."""
+        import os
+        d, e, pack = root / "Maya-XS", root / "Engram-Q6_K", root / "Maya-XS" / "maya-ds4"
+        for x in (d, e, pack):
+            x.mkdir(parents=True, exist_ok=True)
+        names = ["T-00004-of-00005.gguf", "T-00005-of-00005.gguf"]
+        for n in names:
+            (d / n).write_bytes(left)
+            (e / n).write_bytes(right)
+        (pack / "tensors.txt").write_text("file 0 V2-00001-of-00003.gguf\n" + "".join(
+            f"file {i + 1} ../Engram-Q6_K/{n}\n" for i, n in enumerate(names)), encoding="utf-8")
+        for where, what in ((d, left), (e, right)):
+            (where / maya.VERIFIED).write_text(json.dumps({n: {"size": (where / n).stat().st_size,
+                "mtime_ns": (where / n).stat().st_mtime_ns, "sha256": hashlib.sha256(what).hexdigest()}
+                for n in names}), encoding="utf-8")
+        return d, e, names
+
     def test_table_dupes_share_one_copy(self):
         """#777: Maya-XS v1's table shards left in its folder beside the shared Engram-Q6_K copy the v2 pack reads: a
         hard link replaces the old copy when both were checked; an unchecked or different one is left alone."""
-        import json, os, tempfile
+        import os, tempfile
         with tempfile.TemporaryDirectory() as t:
-            root = Path(t)
-            d, e, pack = root / "Maya-XS", root / "Engram-Q6_K", root / "Maya-XS" / "maya-ds4"
-            for x in (d, e, pack):
-                x.mkdir(parents=True, exist_ok=True)
-            names = ["T-00004-of-00005.gguf", "T-00005-of-00005.gguf"]
-            for n in names:
-                (d / n).write_bytes(b"x" * 64)
-                (e / n).write_bytes(b"x" * 64)
-            (pack / "tensors.txt").write_text("file 0 V2-00001-of-00003.gguf\n" + "".join(
-                f"file {i + 1} ../Engram-Q6_K/{n}\n" for i, n in enumerate(names)), encoding="utf-8")
-
-            def book(where, which):
-                (where / maya.VERIFIED).write_text(json.dumps({n: {"size": (where / n).stat().st_size,
-                    "mtime_ns": (where / n).stat().st_mtime_ns} for n in which}), encoding="utf-8")
-
-            book(e, names)
-            book(d, names[:1])                                  # (the second old copy never checked: kept)
+            d, e, names = self.dupes(Path(t), b"x" * 64, b"x" * 64)
+            (d / maya.VERIFIED).write_text(json.dumps({        # (the second old copy never checked: kept)
+                n: json.loads((d / maya.VERIFIED).read_text())[n] for n in names[:1]}), encoding="utf-8")
             with patch.object(maya, "ok", lambda *a: None), patch.object(maya, "warn", lambda *a: None):
-                got = maya.ds4_table_dupes(pack, d)
+                got = maya.ds4_table_dupes(d.parent / "Maya-XS" / "maya-ds4", d)
             self.assertEqual(got, names[:1])
             self.assertTrue(os.path.samefile(d / names[0], e / names[0]))
             self.assertFalse(os.path.samefile(d / names[1], e / names[1]))
             self.assertTrue((e / names[0]).is_file() and (d / names[0]).is_file())
             with patch.object(maya, "ok", lambda *a: None):
-                self.assertEqual(maya.ds4_table_dupes(pack, d), [])   # (already one copy: nothing to do)
+                self.assertEqual(maya.ds4_table_dupes(d.parent / "Maya-XS" / "maya-ds4", d), [])  # (one copy already)
+
+    def test_a_dupe_of_other_bytes_is_not_linked(self):
+        """Two files of one name and the same length, each folder's record binding its own digest: they were never
+        checked as one file, so the second copy stays.  This is the DeepSeek case exactly - the 1017 and the 1214 n-gram
+        tables are the same size to the byte, 101,535,150,936 and 101,537,926,640 - and linking on the name and the size
+        gave a model the other model's tables."""
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            d, e, names = self.dupes(Path(t), b"x" * 64, b"y" * 64)
+            with patch.object(maya, "ok", lambda *a: None), patch.object(maya, "warn", lambda *a: None):
+                self.assertEqual(maya.ds4_table_dupes(d.parent / "Maya-XS" / "maya-ds4", d), [])
+            for n in names:
+                self.assertFalse(os.path.samefile(d / n, e / n))
+                self.assertEqual((d / n).read_bytes(), b"x" * 64)      # (both copies as they were)
+                self.assertEqual((e / n).read_bytes(), b"y" * 64)
 
     def test_maya_xs_interrupted_upgrade_keeps_the_old_shards(self):
         """A v2 download cut short (one shard partial) leaves the old Maya-XS whole and in use; the upgrade resumes."""
