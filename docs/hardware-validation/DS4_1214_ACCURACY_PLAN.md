@@ -28,17 +28,26 @@ placement - both arms here run at default placement, so the gap will show up wit
 | `bench-subset-40/` (items, answers, `RULES.md`, `manifest.json` `scored-1-subset`, digest `f22f24e4…`) | as is | 40 items, frozen 2026-12-16, model-agnostic plain-text prompts (median 424 characters, longest 1418) |
 | `khv-scored-score.py` | as is | `score(item, answer)`; verdicts `pass`/`fail`/`malformed`/`timeout`/`infra`, and `strip_engine_markers` already copes with a quant that leaks its own end-of-turn marker |
 | `khv-scored-sandbox.py` | as is | 14 coding items execute model-written code; built for this rig (`unshare --user --mount --net --pid` + `setpriv`), and it measures every denial before the scorer is allowed to trust it |
-| `khv-scored-report.py` | as is | exactly two arms, N starts each: Wilson intervals per category, the items the arms disagree on with both answers, and the items whose verdict is **unstable across starts** - the §9 metric, already implemented |
+| `khv-scored-report.py` | **not reusable as the comparison** | its statistics are exactly what is wanted (Wilson per category, the disagreeing items with both answers, the items **unstable across starts**), and they are imported; but it requires the two arms to be named `turbo` and `nonturbo` and exactly two starts of each (its lines 461-465), because the GLM question had exactly that shape.  A route comparison is `gguf-xs` against `exl3-29` with three starts, so loosening that gate would trade the GLM result's honesty for convenience |
 | `khv-exe-verify.py --foreign` | as is | refuses to start while an engine that is not this run's is live (detection only; it never stops anything) |
 | `khv-scored-run.py` | **not reusable** | it drives the GLM engine over its native pipe protocol (`GEN <n> temperature=0 <ids>`), renders prompts through `serve.frontend.ChatTemplate` + `strata_tokenizer` of a GLM tree, reads its argv from `serve.server.engine_args` of a GLM production config, and its `--arm` choices are values of `MAYA_GLM_RESIDENT_TOPK` |
 | `~/ds4-1214-exl3/validate.py` | the pattern to copy | it already starts the DS4 stack the way production does (`serve/server.py --engine maya --config <run cfg>`), pins the engine state, samples memory, and writes one directory per start |
 
-So Phase 5 needs one new file - `tools/hardware-validation/ds4-scored-run.py` - that keeps every gate from
-`khv-scored-run.py` (corpus digest must match the manifest, `/proc/<pid>/exe` digest must match `--expect-sha`, the
-process environment must match what the arm declares, an output directory that already holds evidence is refused,
-each answer appended the moment it returns) and asks the items the way `validate.py` does.
+So Phase 5 needs three files, and has them (`519299c7`, `50042d17`, `c321ab5b`):
 
-What the audit found that has to be handled in that file, each one measured or read, not assumed:
+* **`ds4-scored-corpus.py`** - loads a corpus by re-hashing every file its manifest names, proves the manifest
+  recomputes from its own body, and for a subset proves its item and answer lines are byte-identical to the parent's
+  and that the scoring tools on disk are the ones frozen with that parent.  `--validate` self-checks the directory on
+  disk and refuses to call a corpus validated with an item left uncovered; `--rules-version` grades that self-check
+  under the amendment the run will be scored under.
+* **`ds4-scored-run.py`** - keeps every gate `khv-scored-run.py` has (corpus digest must match the manifest,
+  `/proc/<pid>/exe` must match the declared digest, the process environment must match what the arm declares, a
+  directory that already holds evidence is refused, each answer appended the moment it returns), refuses to start while
+  a foreign engine is live, and asks the items the way `validate.py` does - over the front end, streamed, thinking off.
+* **`ds4-scored-report.py`** - the comparison, over the frozen statistics: arms by name, any number of starts, the
+  first three primary and the rest printed separately and kept out of the paired test.
+
+What the audit found that had to be handled in them, each one measured or read, not assumed:
 
 1. **`thinking` must be turned off per request.**  The bench config carries `reasoning_effort: "high"` and Phase 4
    ran with `thinking_budget: 400`; the corpus was built for `enable_thinking=False`.  A DS4 request therefore needs
@@ -57,10 +66,16 @@ What the audit found that has to be handled in that file, each one measured or r
    so Phase 5 gets the first real RSS comparison of these two routes.
 5. **Record least-free VRAM, not only peak used.**  §6 needed a second sampler file to catch 593 MiB where the engine
    admitted 729; `mem_info_vram_total - mem_info_vram_used` as a minimum in the same sampler removes that gap.
-6. **Arm identity must include the learned-file state.**  The runner keeps `--profile-readonly`, copies the frozen
-   profile into a per-start directory, and removes `lane-times.txt` from the pack before each start, exactly as
-   `validate.py` does - otherwise the second start of an arm differs from the first by learned state rather than by
-   the quant.  `MAYA_DS4_LATE_FILE=none`, `DS4_LANE_CAL=none`, `MAYA_GLM_P2P=0`, `MAYA_NO_OPEN=1` unchanged.
+6. **Arm identity must include the learned-file state - without editing the installed pack.**  The first draft of this
+   plan copied `khv-scored-run.py`'s trick of deleting `lane-times.txt` from the pack before each start.  That deletes
+   a file belonging to an installed model, which Phase 5 has no business doing (and which a `--dry-run` of the new
+   runner would still have done, since it reached `isolate_state` before the dry-run branch).  The runner now leaves
+   the pack alone: the lane table is copied into the run directory and the engine is pointed at the copy
+   (`DS4_LANE_CAL`), the late-reserve file and the profile output live in the run directory, the frozen expert profile
+   is read-only (`--profile-readonly`), and the whole pack is hashed before and after the start so any change is
+   reported rather than trusted away.  `lane_cal` and `late_file` are per-start settings (`copy`, `keep`, `none`)
+   recorded in the start summary, so "what the arm was told about its learned state" is in the evidence; the two arms
+   must be told the same.  `MAYA_GLM_P2P=0`, `MAYA_NO_OPEN=1` unchanged.
 7. **The subset has no vision or tool item**, so Phase 5 says nothing about those paths.  They stay a separate
    functional check (`validate.py`'s seven prompts), which is cheap enough to run once per arm anyway.
 8. **Nothing has to be downloaded or built**: both packs are installed, the engine binary is Phase 4's
@@ -95,17 +110,26 @@ start, peak memory, and the set of items whose verdict moves between starts.
 
 ## 5. Order and gates
 
-1. `khv-scored-sandbox.py --probe` on rig-01, then `khv-scored-corpus.py --validate --sandbox` for the subset:
-   CPU only, no engine.  A sandbox that fails open, or a scorer that passes its own `bad` answers, stops Phase 5
-   before it costs a minute of GPU.
+1. `khv-scored-sandbox.py --probe` on rig-01, then `ds4-scored-corpus.py --corpus bench-subset-40 --validate` for
+   the subset (the sandbox is the default there; `--no-sandbox` exists for a CPU box that cannot build it, and says so
+   on the line it prints).  CPU only, no engine.  A sandbox that fails open, or a scorer that accepts one of its own
+   `bad` answers, stops Phase 5 before it costs a minute of GPU.  Step 1 ran on the workstation on 2026-12-17: 40/40
+   items covered, 0 scorer problems, lineage to `scored-2` proved (§9); the sandbox itself is still probed on the rig,
+   because the sandbox is a rig object and cannot be validated from a laptop.
 2. `khv-exe-verify.py --foreign` before every start; production stays idle throughout, and nothing outside the run
-   directories is written.
-3. Preflight: `--limit 8` in both arms (two short starts) to confirm streaming TTFT, thinking-off behaviour, and the
-   truncation rate.  This is the go/no-go on §8's open question.
+   directories is written.  `ds4-scored-run.py` calls the same check itself and reads the running binary out of
+   `/proc/<pid>/exe` rather than trusting a version banner.
+3. Preflight: the eight items in `ds4-scored-preflight8.json`, one start per arm, to confirm streaming TTFT,
+   thinking-off behaviour, and the truncation rate.  They are the two shortest prompts in each of the four categories
+   (ties by id), which is the whole selection rule - the first eight items of the subset are all coding questions, and
+   a preflight that exercises one checker kind proves one path.  The runner re-derives the list from the corpus on
+   every use and refuses a list that does not match the bytes it is being asked against.  This is the go/no-go on §8's
+   open question.
 4. Three starts per arm, **alternating** (A1, B1, A2, B2, A3, B3) so machine-state drift is shared rather than
-   assigned to one arm, a fourth B start if B shows unstable items (given §9, expect it to).
-5. `khv-scored-report.py --run arm=A,<i>=<dir> --run arm=B,<i>=<dir>` for the comparison, plus the per-start table
-   for the instability list.
+   assigned to one arm, a fourth B start if B shows unstable items (given §9, expect it to).  Additional starts are
+   reported in their own table and excluded from the accuracy figures and the paired test.
+5. `ds4-scored-report.py --corpus bench-subset-40 --runs gguf-xs=<dir>,gguf-xs=<dir>,…,exl3-29=<dir>` for the
+   comparison; it prints the per-start table, the unstable items, and the differences read off what actually ran.
 
 ## 6. Runtime estimate, before executing anything
 
@@ -123,9 +147,15 @@ bandwidth-bound and so will not improve much at 32768:
 | **one start** | **~5-7 min** | **~11-25 min** |
 | three starts, alternating | ~18 min | ~35-75 min |
 
-Preflight (~1 + ~3 min), sandbox probe and corpus validation (~2 min, CPU), scoring and report (~5 min, CPU) and a
-second preflight round of slack put the whole phase at **1.5-2 h of rig time**, one engine at a time.  Nothing in it
-needs the network, and no cache dropping, rebuild or model change is involved.
+The preflight asks 8 items instead of 40: 1,280 + 768 + 640 + 256 = **2,944 tokens** of generation worst case
+(`ds4-scored-preflight8.json`, coding / reasoning / instruction / extraction), over 2,541 characters of prompt - about
+0.8k tokens per item once a pack wraps it.  At the same rates that is 1-2 min of generation for the GGUF arm and 3-9
+min for the EXL3 arm, against 54-81 s of wait for ready: **~4-6 min for the GGUF start, ~5-11 min for the EXL3 start,
+~10-17 min for both**, and the two of them are held to a 20-minute cap - a start still answering when the cap is
+reached is stopped, and what it managed is the finding.  Sandbox probe and corpus validation (~2 min, CPU), scoring
+and report (~5 min, CPU) and a second preflight
+round of slack put the whole phase at **1.5-2 h of rig time**, one engine at a time.  Nothing in it needs the network,
+and no cache dropping, rebuild or model change is involved.
 
 ## 7. Stop conditions
 
@@ -149,3 +179,50 @@ directory in place as evidence and writes nothing else.
    per-pack expert profile now.  Arm A should be exactly the installed Maya-XS directory production uses.
 4. Whether to keep the seven functional prompts (vision, both tool calls) in the same session as a smoke check - they
    cost ~4 min per arm and buy the only non-text evidence available.
+
+## 9. Built and validated on CPU, before spending a GPU minute (2026-12-17)
+
+Four things were wrong or missing, and all four were caught by reading and by CPU tests rather than by the rig:
+
+1. **The comparison had no tool that could take it.**  `khv-scored-report.py` demands arms named `turbo`/`nonturbo`
+   and exactly two starts each (lines 461-465).  It was left alone - its gate is what keeps the GLM result honest -
+   and `ds4-scored-report.py` imports its statistics instead.  A regression runs the frozen GLM report against this
+   evidence and asserts it still refuses.
+2. **The preflight's eight items were eight copies of one risk.**  The first eight items of `bench-subset-40` are all
+   coding questions, so a `--limit 8` preflight exercises the sandbox path and nothing else.  The frozen corpus was not
+   touched: the selection is a rule (two shortest prompts per category, ties by id) whose output is committed as
+   `ds4-scored-preflight8.json` - `code-b38 code-b39 | rsn-39 rsn-40 | ins-08 ins-22 | ext-15 ext-17`, checker kinds
+   `unittests constraints numeric exact` - and is re-derived from the corpus on every use.
+3. **§5 step 1 could not have run.**  `--sandbox` is not a flag of `khv-scored-corpus.py`, and that tool validated the
+   140-item parent, never the 40-item subset: the items Phase 5 scores had never been self-checked.  `--validate` now
+   checks the directory on disk, carries the lineage notes into the report, and refuses to call a corpus validated with
+   an item left uncovered.  On the frozen bytes, with `--no-sandbox` (a laptop cannot build the rig's sandbox, and the
+   tool prints that it exec'd the coding answers instead of hiding it): 40/40 items covered, 14/14 coding checkers
+   executed, **0 scorer problems**, items and answers byte-identical to `scored-2` (`015d2904dd339bc7…`).  The scorer
+   guard is tested in the
+   other direction too - an always-passing scorer placed in the tool directory is refused before anything is graded,
+   because the parent's manifest names the tools that grade its slice.
+4. **A dry run touched the pack.**  `isolate_state` (which deleted `lane-times.txt` from the pack) ran before the
+   `--dry-run` branch, so even `--dry-run` - and every real start - mutated an installed model.  State is now copied to
+   the run directory and pointed at from there, `lane-times.txt` stays in the pack, and the pack is hashed before and
+   after each start so a change is evidence rather than a rumour.
+
+`tools/hardware-validation/test-ds4-scored.py`, 23 tests, CPU only, all passing: corpus validation and its impostor
+guard, the preflight rule against hand-edited and cross-corpus sidecars, state isolation against a fake pack, the
+engine gate against a fake `/proc` (foreign engine, unreadable table, digest that does not match what was declared),
+the SSE reader's first-token timing, the truncation rule, and the **whole reporting pipeline over synthetic evidence** -
+two named arms, three starts, one stable fail, one item that disagrees with itself inside one arm, one answer that hit
+the cap - with the numbers asserted against the hand count (merged accuracy per category, which items count as
+unrepeatable, McNemar's discordants, truncation totals, per-card memory columns, the pack difference).  A synthetic
+report is not evidence about the two routes; it is evidence that the pipeline computes what it says it computes and
+refuses what it says it refuses.
+
+**The eight DS4 test failures predate this work.**  `test_ds4_drafter_from_gguf.py` (3 failures, 1 error),
+`test_ds4_vision_pack.py` (1) and `test_setup_ds4.py` (3) fail identically at `c321ab5b` and at `4fb1b44d` - the parent
+of `209dd152` - run from a `git archive` export of that commit into `/tmp`, so neither the worktree nor the rig was
+involved.  They are CPU tests of the GGUF drafter export, the vision pack and the installer path; Phase 5 asks none of
+those, so they do not gate the preflight.  They do gate a release, and they are still open.
+
+What the preflight still has to establish, and cannot be shown on a laptop: that the SSE path really yields a
+first-token timestamp through this front end (Phase 4's evidence has none), that `thinking: off` actually suppresses
+the reasoning block for both packs, and that the sandbox builds on the rig.
