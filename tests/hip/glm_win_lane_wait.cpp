@@ -22,19 +22,35 @@
 // The two lanes share this one GPU, and the helper's spin budget is HALF the lead's (1 << 35 in
 // peer_wait_setup_kernel against 1 << 36 in the wait readers): when another process has the device, the helper
 // gives up first, its acks then run past what the lead is waiting for, and every later wait of the case spins
-// out.  That is a scheduling failure, not the product's, so a helper that gave up ends the run as 77 (a ctest
-// skip) after the first iteration instead of an hour of spinning.  The syncs that read it sit on iteration
-// boundaries, where the helper's graph has legitimately run out of layers - a sync inside an iteration would
-// itself strand the helper's remaining layers and cause the very overrun it looks for.
+// out.  That is a scheduling failure, not the product's, so such a case ends as 77 (a ctest skip) instead of an
+// hour of spinning - but ONLY on evidence taken from outside the mailbox (device_contention), because a helper
+// that gives up with the device otherwise idle is what a wrong reader looks like from here too.  ctest holds the
+// case alone (RUN_SERIAL) so no co-runner is expected; without evidence a give-up FAILS.
+//
+// The defect itself is covered by a case of its own, LW_UNMASKED=1 (ctest hip_glm_win_lane_wait_unmasked): the
+// window's scalar arm fed the generic unmasked reader, as it was before the reader choice was factored out.  It
+// waits out one whole spin budget (~30 s on the rig) and passes BY GIVING UP, which is why it is not in the fast
+// run - and it fails if the mailbox ever stops flagging a no-add token, since then the fast cases would silently
+// stop covering the defect.
 #include "maya/core/glm_win_wait.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cuda_runtime.h>
+#include <fstream>
+#include <string>
+#include <thread>
 #include <vector>
+
+#if defined(__linux__)
+#include <dirent.h>
+#include <unistd.h>
+#endif
 
 namespace mb = maya::kernels::glm_hip_mb;
 namespace gf = maya::kernels::glmf;
@@ -102,6 +118,132 @@ int check_rows_choice() {
     expect(glm_win_wait_rows_env() == 1, "MAYA_GLM_WIN_WAIT_ROWS=1 reads as 1");
     set_rows_env(nullptr);
     return g_fails == 0 ? 0 : 1;
+}
+
+// ---- is this device actually ours? ----------------------------------------------------------------------
+//
+// device_contention's two signals come from the driver, not from the mailbox: another process holding the card's
+// DRM render node (the two lanes live in this process and this process only), or amdgpu's own busy figure still
+// moving with BOTH of our streams synced.  Either one makes a helper give-up a scheduling skip; neither does, the
+// case fails.  Without /sys readable nothing can be evidenced and a give-up fails too - run this on the host, as
+// the HIP tests do anyway.
+constexpr int kIdleBusyPct = 20;   // (amdgpu reports 0 idle; a co-runner's kernels report near 100)
+
+struct Contention {
+    bool other_process = false;
+    int max_busy = 0;
+    long other_pid = 0;
+    char node[32] = "no /sys drm node";
+    char why[160] = "nothing else had this device and it reported itself idle";
+    bool evidence() const { return other_process || max_busy >= kIdleBusyPct; }
+};
+
+#if defined(__linux__)
+/// A directory entry's name into one of these buffers (a dirent's d_name is 256 bytes long, which snprintf would
+/// warn about for a 32-byte node name; a DRM node name is "card1" or "renderD128").
+void copy_name(char* to, size_t n, const char* from) {
+    size_t i = 0;
+    for (; i + 1 < n && from[i] != '\0'; ++i) to[i] = from[i];
+    to[i] = '\0';
+}
+
+/// The card a HIP device sits on, by PCI bus id: its DRM card name and render node (the same route
+/// src/ds4/ds4_model.cu's hip_vram_info takes to read the APU's carve-out).
+bool drm_nodes(int dev, char* card, size_t ncard, char* render, size_t nrender) {
+    char bus[64] = {0};
+    if (cudaDeviceGetPCIBusId(bus, (int) sizeof bus, dev) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    for (char* c = bus; *c != '\0'; ++c) *c = (char) std::tolower((unsigned char) *c);
+    DIR* d = opendir((std::string("/sys/bus/pci/devices/") + bus + "/drm").c_str());
+    if (d == nullptr) return false;
+    struct dirent* e = nullptr;
+    bool found = false;
+    while ((e = readdir(d)) != nullptr) {
+        const char* n = e->d_name;
+        if (std::strncmp(n, "card", 4) == 0 && n[4] >= '0' && n[4] <= '9') {
+            const char* p = n + 4;
+            for (; *p >= '0' && *p <= '9'; ++p) {}
+            if (*p == '\0' && card != nullptr && card[0] == '\0') {   // (card1, not card1-HDMI-A-1)
+                copy_name(card, ncard, n);
+                found = true;
+            }
+        } else if (std::strncmp(n, "renderD", 7) == 0 && render != nullptr && render[0] == '\0') {
+            copy_name(render, nrender, n);
+        }
+    }
+    closedir(d);
+    return found;
+}
+#endif
+
+/// Sample the device with our own work drained.  Call it only with both streams synced: work still queued on
+/// either lane reads as busy, and on the peer stream that is exactly what a stranded helper looks like.
+Contention device_contention() {
+    Contention c;
+#if defined(__linux__)
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return c;
+    }
+    char card[32] = {0}, render[32] = {0};
+    const bool known = drm_nodes(dev, card, sizeof card, render, sizeof render);
+    if (render[0] != '\0') copy_name(c.node, sizeof c.node, render);
+    if (render[0] != '\0') {
+        DIR* proc = opendir("/proc");
+        if (proc != nullptr) {
+            char link[256];
+            struct dirent* e = nullptr;
+            while ((e = readdir(proc)) != nullptr) {
+                long pid = 0;
+                for (const char* p = e->d_name; *p != '\0'; ++p) {
+                    if (*p < '0' || *p > '9') { pid = -1; break; }
+                    pid = pid * 10 + (*p - '0');
+                }
+                if (pid <= 0 || pid == (long) getpid()) continue;
+                const std::string fds = "/proc/" + std::string(e->d_name) + "/fd";
+                DIR* dir = opendir(fds.c_str());
+                if (dir == nullptr) continue;   // (another user's process: its fds are not readable here)
+                struct dirent* fe = nullptr;
+                while ((fe = readdir(dir)) != nullptr) {
+                    if (fe->d_name[0] == '.') continue;
+                    const std::string lp = fds + "/" + fe->d_name;
+                    const ssize_t n = readlink(lp.c_str(), link, sizeof link - 1);
+                    if (n <= 0) continue;
+                    link[n] = '\0';
+                    const char* base = std::strrchr(link, '/');
+                    if (std::strcmp(base != nullptr ? base + 1 : link, render) == 0) {
+                        c.other_process = true;
+                        c.other_pid = pid;
+                        break;
+                    }
+                }
+                closedir(dir);
+                if (c.other_process) break;
+            }
+            closedir(proc);
+        }
+    }
+    if (card[0] != '\0') {
+        const std::string bp = std::string("/sys/class/drm/") + card + "/device/gpu_busy_percent";
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));   // (let the driver's sample window clear)
+        for (int i = 0; i < 8; ++i) {
+            std::ifstream f(bp);
+            int v = 0;
+            if (f >> v) c.max_busy = std::max(c.max_busy, v);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    if (c.other_process)
+        std::snprintf(c.why, sizeof c.why, "process %ld held %s", c.other_pid, c.node);
+    else if (c.max_busy >= kIdleBusyPct)
+        std::snprintf(c.why, sizeof c.why, "%s still %d%% busy after both lanes drained", c.node, c.max_busy);
+    else if (!known)
+        std::snprintf(c.why, sizeof c.why, "the device's /sys drm node is not readable, so nothing could be evidenced");
+#endif
+    return c;
 }
 
 /// The window's lane_wait against a live peer mailbox.  The seq counter runs across every case: a stale ack
@@ -284,11 +426,19 @@ int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
             int skipped = 0;
             CK(cudaMemcpy(&skipped, p.skip_d, sizeof(skipped), cudaMemcpyDeviceToHost));
             if (skipped != 0) {
+                const Contention c = device_contention();   // (both lanes are synced above)
+                if (c.evidence()) {
+                    std::fprintf(stderr,
+                                 "SKIP: %s - the helper lane gave up waiting its route while %s: the two lanes lost "
+                                 "their lockstep to someone else, so this run says nothing about the readers\n",
+                                 name, c.why);
+                    return 77;
+                }
                 std::fprintf(stderr,
-                             "SKIP: %s - the helper lane gave up waiting its route: another process had this GPU, "
-                             "so the two lanes lost their lockstep and this run says nothing about the readers\n",
-                             name);
-                return 77;
+                             "FAIL: %s - the helper lane gave up waiting its route and %s: that is the mailbox or a "
+                             "reader, not the scheduler\n",
+                             name, c.why);
+                return 1;
             }
         }
     }
@@ -323,22 +473,128 @@ int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
             ++bad;
         }
     }
-    std::printf("%-34s %-7s mask=0x%x adds=%d bad=%d %.1f ms\n", name, rows ? "rows" : "scalar", helper_mask,
-                g_layers * g_iters, bad, ms);
-    if (bad != 0) {   // the protocol's own words: what each token waited for, what answered it, which layers landed
-        unsigned int seq_after[kT] = {};
-        CK(cudaMemcpy(seq_after, p.seq_d, sizeof(seq_after), cudaMemcpyDeviceToHost));
-        std::fprintf(stderr, "FAIL: %s (%d) - route_error=%d, layers %d x %d iterations, want %s\n", name, bad,
-                     *p.err_h, g_layers, g_iters, helper_mask == 0 ? "no add" : "every layer's answer");
-        for (int t = 0; t < kT; ++t) {
-            const int landed = (helper_mask & (1 << t)) != 0 && want[t] > 0.0f
-                                   ? (int) lroundf(got[(size_t) t * E] / ((float) g_iters * (float) (t + 1)))
-                                   : -1;   // -1: nothing expected from the helper for this token
-            std::fprintf(stderr, "  token %d: seq=%08x ack=%08x sum=%.4f layers landed=%04x\n", t, seq_after[t],
-                         (unsigned) p.mb_h->ans[t].seq, got[(size_t) t * E], landed);
+    // the case's shape only exists if the route flagged what the case says it flagged: the seq word of a token the
+    // helper has no experts for carries kSeqNoAddBit, and the helper's ack never does. Were either side to change,
+    // peer/flagged-no-add would pass through ANY reader and this file would stop covering the defect it is for.
+    unsigned int seq_after[kT] = {};
+    CK(cudaMemcpy(seq_after, p.seq_d, sizeof(seq_after), cudaMemcpyDeviceToHost));
+    for (int t = 0; t < kT; ++t) {
+        const bool flagged = (helper_mask & (1 << t)) == 0;
+        const bool bit = (seq_after[t] & mb::kSeqNoAddBit) != 0u;
+        const unsigned int ack = p.mb_h->ans[t].seq;   // (the last layer of the last iteration)
+        if (bit != flagged || (ack & mb::kSeqNoAddBit) != 0u || ack != (seq_after[t] & ~mb::kSeqNoAddBit)) {
+            if (bad < 3)
+                std::fprintf(stderr, "PROTOCOL %s: token %d seq=%08x flags no-add %d (case says %d), ack=%08x\n",
+                             name, t, seq_after[t], (int) bit, (int) flagged, ack);
+            ++bad;
         }
     }
-    return bad == 0 ? 0 : 1;
+    std::printf("%-34s %-7s mask=0x%x adds=%d bad=%d %.1f ms\n", name, rows ? "rows" : "scalar", helper_mask,
+                g_layers * g_iters, bad, ms);
+    if (bad == 0) return 0;
+    // the protocol's own words: what each token waited for, what answered it, which layers landed
+    std::fprintf(stderr, "FAIL: %s (%d) - route_error=%d, layers %d x %d iterations, want %s\n", name, bad,
+                 *p.err_h, g_layers, g_iters, helper_mask == 0 ? "no add" : "every layer's answer");
+    for (int t = 0; t < kT; ++t) {
+        const int landed = (helper_mask & (1 << t)) != 0 && want[t] > 0.0f
+                               ? (int) lroundf(got[(size_t) t * E] / ((float) g_iters * (float) (t + 1)))
+                               : -1;   // -1: nothing expected from the helper for this token
+        std::fprintf(stderr, "  token %d: seq=%08x ack=%08x sum=%.4f layers landed=%04x\n", t, seq_after[t],
+                     (unsigned) p.mb_h->ans[t].seq, got[(size_t) t * E], landed);
+    }
+    // only what the driver itself reports can turn a failed case into a skip: a case that lost the device mid-run
+    // says nothing about the readers, and one that failed with the device otherwise idle says everything
+    const Contention c = device_contention();   // (both lanes are synced above)
+    if (c.evidence()) {
+        std::fprintf(stderr, "SKIP: %s - %s, so this verdict is not the readers'\n", name, c.why);
+        return 77;
+    }
+    return 1;
+}
+
+/// The defect, on purpose: the window's scalar arm fed the GENERIC unmasked reader (gf::moe_cpu_wait) on tokens
+/// the helper flagged, which is what src/core/glm_window.cu did before the reader choice moved into
+/// glm_win_wait.hpp. The ack is the plain seq, so it can never match the flagged word: the wait has to give up
+/// (wait_diag kind 2) and then add the answer part nobody wrote - the poisoned row, which is the silent half of
+/// the bug. It costs the whole spin budget a wait (~30 s a layer on the rig), so it runs as its own ctest case at
+/// 1 layer x 1 iteration (LW_UNMASKED=1). A wait that MATCHES here means the mailbox stopped flagging no-add
+/// tokens: the fast cases would then pass through any reader, and this case fails to say so.
+int run_unmasked_negative(Peer& p) {
+    const char* name = "peer/flagged-no-add/unmasked-reader";
+    std::vector<unsigned long long> tab((size_t) g_layers * NE, 0x1000ull);   // every token the lead's: pne == 0
+    CK(cudaMemcpy(p.tab_d, tab.data(), tab.size() * sizeof(unsigned long long), cudaMemcpyDeviceToHost));
+    CK(cudaMemsetAsync(p.out_d, 0, (size_t) kT * E * sizeof(float), p.lead_s));
+    CK(cudaMemsetAsync(p.diag_d, 0, (size_t) kT * 16 * sizeof(unsigned int), p.lead_s));
+    CK(cudaMemsetAsync(p.seq_d, 0, (size_t) kT * sizeof(unsigned int), p.lead_s));
+    *p.err_h = 0;
+    for (int t = 0; t < kT; ++t)
+        for (int i = 0; i < E; ++i) p.mb_h->ans[t].part[i] = kPoison;   // the row the helper will not write
+    const int xq_bytes = (E / 32) * 36;
+    const uint32_t base = p.seq_h + 1u;
+    p.seq_h += (uint32_t) (g_layers * kT);
+    mb::launch_set_base(p.peer_base_d, base, p.peer_s);
+    CK(cudaGraphLaunch(p.helper, p.peer_s));
+    mb::launch_set_base(p.lead_base_d, base, p.lead_s);
+    const auto started = std::chrono::steady_clock::now();
+    for (int l = 0; l < g_layers; ++l) {
+        mb::PeerRouteArgs pa{};
+        pa.mb_lead = p.mb_d;
+        pa.base_seq_d = p.lead_base_d;
+        pa.layer = l;
+        pa.layer_idx = l;
+        pa.T = kT;
+        pa.n_expert = NE;
+        pa.k = K;
+        pa.n_embd = E;
+        pa.norm_w = 1;
+        pa.norm_hf = 1;
+        pa.w_scale = 1.0f;
+        pa.logits = p.logits_d;
+        pa.xq = p.xq_d;
+        pa.xq_bytes = xq_bytes;
+        pa.tab = p.tab_d;
+        pa.helper_ptr = p.hptr_d;
+        pa.plan_ptr = p.plan_ptr_d;
+        pa.plan_w = p.plan_w_d;
+        pa.plan_id = p.plan_id_d;
+        for (int t = 0; t < kT; ++t) pa.cpu_seq[t] = p.seq_d + t;
+        pa.route_error = p.err_h;
+        mb::launch_peer_route(pa, p.lead_s);
+        gf::MoeDev tok = gf::MoeDev{};   // token 0, waited for the way the window did before the fix
+        tok.cpu_seq = p.seq_d;
+        tok.cpu_ans = &p.mb_h->ans[0];
+        tok.wait_diag = p.diag_d;
+        gf::moe_cpu_wait(tok, E, p.out_d, p.lead_s);
+    }
+    CK(cudaStreamSynchronize(p.lead_s));
+    CK(cudaStreamSynchronize(p.peer_s));
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    unsigned int diag[16] = {};
+    unsigned int seq_now = 0;
+    float got = 0.0f;
+    CK(cudaMemcpy(diag, p.diag_d, sizeof diag, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(&seq_now, p.seq_d, sizeof seq_now, cudaMemcpyDeviceToHost));
+    CK(cudaMemcpy(&got, p.out_d, sizeof got, cudaMemcpyDeviceToHost));
+    const bool flagged = (seq_now & mb::kSeqNoAddBit) != 0u;      // the route flagged the token it should
+    const bool gave_up = diag[0] != 0u && diag[1] == 2u;          // the unmasked wait could not match it
+    const bool fabricated = std::fabs(got - kPoison) < 1e-4f;     // and wrote the unwritten row anyway
+    std::printf("%-34s seq=%08x ack=%08x diag=%u/%u got=%.4f %.0f ms\n", name, seq_now,
+                (unsigned) p.mb_h->ans[0].seq, diag[0], diag[1], got, ms);
+    int bad = 0;
+    if (!flagged)
+        std::fprintf(stderr,
+                     "FAIL: %s - a no-add token's seq word (%08x) carries no flag any more: the fast cases would pass "
+                     "through any reader, so this file no longer covers the defect\n", name, seq_now);
+    if (flagged && !gave_up)
+        std::fprintf(stderr, "FAIL: %s - the unmasked reader matched a flagged seq word (diag %u/%u): nothing here "
+                             "shows why the masked reader is needed\n", name, diag[0], diag[1]);
+    if (flagged && gave_up && !fabricated)
+        std::fprintf(stderr, "FAIL: %s - the give-up added %.4f, not the %.0f row the helper never wrote: what does "
+                             "it add now?\n", name, got, kPoison);
+    if (!flagged || !gave_up || !fabricated) bad = 1;
+    else std::printf("%-34s gave up over the whole spin budget and fabricated the row: the masked reader is "
+                     "load-bearing\n", name);
+    return bad;
 }
 
 /// No peer: the host CPU lane's own answer through the same dispatch, and the two answers that must not be
@@ -417,6 +673,11 @@ int main(int argc, char** argv) {
     if (check_rows_choice() != 0) return 1;
     Peer p;
     if (peer_open(p) != 0) return 1;
+    {   // what the driver says about this device before any kernel of ours has run: the same probe a skip needs
+        // evidence from, so a run that skips names the process that took the device in its log and not in a guess
+        const Contention c0 = device_contention();
+        std::printf("%-34s %s\n", "device/baseline", c0.evidence() ? c0.why : "ours, and idle");
+    }
     // the cases the helper has work for come first: they double as the proof that this run has the device to
     // itself (see run_case), and only then the flagged one - a wrong reader turns that into a ~30 s stall a token,
     // so a regression spends its time on the case that names the defect instead of on six of them
@@ -433,7 +694,12 @@ int main(int argc, char** argv) {
     CASE(0, false, "peer/flagged-no-add/scalar");
     CASE(0, true, "peer/flagged-no-add/rows");
 #undef CASE
+    // LW_UNMASKED=1 (its own ctest case): the defect on purpose, at one whole spin budget a layer
+    int rc = 0;
+    const char* neg = std::getenv("LW_UNMASKED");
+    if (neg != nullptr && neg[0] != '\0' && std::strcmp(neg, "0") != 0) rc = run_unmasked_negative(p);
     peer_close(p);
+    if (rc != 0) return rc;
     if (run_cpu_lane(false) != 0) return 1;
     if (run_cpu_lane(true) != 0) return 1;
     if (g_fails != 0) return 1;

@@ -2107,9 +2107,17 @@ if(MAYA_ENABLE_CUDA OR MAYA_ENABLE_HIP)
       set_tests_properties(hip_prefill_native_batch PROPERTIES TIMEOUT 120)
     endif()
     if(TARGET hip_glm_win_lane_wait)
-      # (a wait that reads the seq word unmasked stalls ~30 s before it reports; the test stops at the first one),
-      # and 77: another process held the GPU, so the mailbox's two lanes never had it to themselves
-      set_tests_properties(hip_glm_win_lane_wait PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77)
+      # the mailbox's two lanes share one device and the helper lane's spin budget is HALF the wait readers', so a
+      # co-runner strands the helper: the test holds the device alone (RUN_SERIAL), and 180 s bounds the case a
+      # wait that reads its seq word unmasked would stall ~30 s a token. 77 only when the test itself saw another
+      # process on the device (device_contention in tests/hip/glm_win_lane_wait.cpp): without that evidence a
+      # helper give-up fails the case, since it is then indistinguishable from the defect it covers
+      set_tests_properties(hip_glm_win_lane_wait PROPERTIES RUN_SERIAL TRUE TIMEOUT 180 SKIP_RETURN_CODE 77)
+      # the same binary with LW_UNMASKED=1 shows the unmasked reader really does give up and then fabricate the
+      # answer row; one give-up costs the whole 2^36-clock budget, so it is a case of its own at 1 x 1
+      add_test(NAME hip_glm_win_lane_wait_unmasked COMMAND hip_glm_win_lane_wait 1 1)
+      set_tests_properties(hip_glm_win_lane_wait_unmasked PROPERTIES RUN_SERIAL TRUE TIMEOUT 300
+                       SKIP_RETURN_CODE 77 ENVIRONMENT "LW_UNMASKED=1")
     endif()
     if(TARGET hip_prefill_hipblaslt_gemm)
       set_tests_properties(hip_prefill_hipblaslt_gemm PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
