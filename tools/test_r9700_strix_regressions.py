@@ -29,6 +29,43 @@ def _ds4_args(**kw):
     return SimpleNamespace(**base)
 
 
+# ---- the unified-memory figures the ENGINE works from, copied from src/ds4/ds4_prompt_mem.hpp so a helper budget
+#      the engine would refuse at startup cannot reach a config. On a unified-memory AMD APU HIP reports the GTT
+#      limit (nearly all the RAM) as free GPU memory; mem_info() caps that by MemAvailable less headroom
+#      (ds4_model.cu:211) and helper_open() then refuses a pool above what is left (ds4_model.cu:17281).
+GIB = 2**30
+UINT64_MAX = 2**64 - 1
+
+
+def uma_headroom(ram_total: int, override_gib: float = -1.0) -> int:
+    """ds4_prompt_mem.hpp:129 - the RAM an integrated AMD device keeps for the rest of the machine."""
+    if override_gib >= 0.0:
+        return int(override_gib * GIB)
+    if ram_total in (0, UINT64_MAX):
+        return 8 * GIB
+    return max(8 * GIB, ram_total // 10)
+
+
+def uma_cap_free_dedicated(driver_free: int, mem_available: int, headroom: int, vram_known: bool,
+                           vram_total: int, vram_used: int) -> int:
+    """ds4_prompt_mem.hpp:144 - an APU's free memory as the engine sees it (its BIOS carve-out beside what
+    MemAvailable gives over the headroom)."""
+    if not vram_known or mem_available == UINT64_MAX:
+        return driver_free
+    dedicated_free = vram_total - vram_used if vram_total > vram_used else 0
+    room = mem_available - headroom if mem_available > headroom else 0
+    return min(driver_free, dedicated_free + room)
+
+
+# rig-01 (R9700 + 8060S, idle, 2026-12-16), from the same files the engine reads: /proc/meminfo's MemTotal and
+# MemAvailable (ram_avail) and the APU's PCI sysfs mem_info_vram_* (hip_vram_info)
+RIG = dict(ram_total=134210240512, mem_avail=121196879872, vram_total=536870912, vram_used=199225344,
+           gtt_total=133143986176)
+RIG_DRIVER_FREE = RIG["gtt_total"] + (RIG["vram_total"] - RIG["vram_used"])   # HIP's own figure for the APU
+RIG_CAP = uma_cap_free_dedicated(RIG_DRIVER_FREE, RIG["mem_avail"], uma_headroom(RIG["ram_total"]), True,
+                                 RIG["vram_total"], RIG["vram_used"])
+
+
 class R9700StrixRegressionTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -309,6 +346,56 @@ class R9700StrixRegressionTests(unittest.TestCase):
         (c1 / "mem_info_vram_total").write_text(str(16 << 30), encoding="utf-8")
         (c1 / "mem_info_gtt_total").write_text(str(16 << 30), encoding="utf-8")
         self.assertAlmostEqual(maya.amd_gpu_limit_gib(drm), 96.0, places=3)
+
+    # ---- D2: the APU's unified-memory cap stays on, and the shipped helper budget stays inside it ----
+
+    def _ds4_envs(self):
+        """Every DS4 helper config's env as the engine reads it: (the shipped example, one write_config_ds4 run)."""
+        with (ROOT / "examples" / "kestrel-ds4-r9700-8060s.json").open(encoding="utf-8") as f:
+            example = maya.N.env_in(json.load(f))
+        gpus = [
+            {"index": 0, "arch": "gfx1201", "vendor": "amd", "name": "Radeon AI PRO R9700", "vram_gb": 32},
+            {"index": 1, "arch": "gfx1151", "vendor": "amd", "name": "Radeon 8060S", "vram_gb": 0.5, "integrated": True},
+        ]
+        return [example, maya.N.env_in(self._write_ds4(gpus))], example
+
+    def test_no_ds4_config_disables_the_apu_uma_cap(self):
+        """D2: DS4_UMA_CAP=0 (or DS4_UMA_FREE) is upstream's own escape hatch, and a config's KESTREL_DS4_UMA_CAP
+        reaches the engine as MAYA_DS4_UMA_CAP (tools/maya_names.py:78). On this machine the cap is what stops
+        DS4_HELPER_GB from asking the 8060S for RAM the OS and the CPU lane need: HIP would call 124 GiB of its 125
+        GiB of RAM free. The protection stays on - no config names the switch off, and none pins one machine's
+        headroom either."""
+        configs, _ = self._ds4_envs()
+        for cfg in configs:
+            env = cfg["env"]
+            for off in ("MAYA_DS4_UMA_CAP", "MAYA_DS4_UMA_FREE", "MAYA_DS4_UMA_HEADROOM_GIB"):
+                self.assertNotIn(off, env, f"{off} switches the APU's unified-memory protection off: {sorted(env)}")
+
+    def test_example_helper_pool_fits_the_capped_apu_budget(self):
+        """D2 (units): the engine takes DS4_HELPER_GB as GB - helper_cap = gb * 1e9 (ds4_model.cu:17227) - while
+        maya.py's capacities are GiB (mem_gb), so the same digits ask for ~7% less than they look like. The shipped
+        example's 100 GB pool has to fit the cap helper_open() compares it with (that mem_info figure is already
+        reduced by the helper's own scratch, so the margin below is what is left of it), and the pool beside the
+        host warm tier has to stay inside MemAvailable, which is what the cap guards."""
+        _, example = self._ds4_envs()
+        env = example["env"]
+        gb = int(env["MAYA_DS4_HELPER_GB"])
+        pool, warm = gb * 10**9, int(env["MAYA_DS4_WARM_CAP_GB"]) * 10**9
+        self.assertLess(RIG_CAP, RIG_DRIVER_FREE)               # the cap bites: HIP's figure is ~23 GiB larger
+        self.assertLessEqual(pool, RIG_CAP)                     # (ds4_model.cu:17281's refusal test passes)
+        self.assertGreater(RIG_CAP - pool, 4 * GIB)             # the rig's measured margin: ~7.6 GiB
+        self.assertLess(RIG_CAP - gb * GIB, 1 * GIB)            # read as GiB, the same digits would leave <1 GiB
+        self.assertLessEqual(pool + warm, RIG["mem_avail"])     # both draw on the same RAM
+
+    def test_helper_layout_does_not_imply_the_eager_shared_pool(self):
+        """D2: DS4_HELPER_SHARED is opt-in and the engine refuses it without EXL3, loaded DSpark blocks and --tp 2
+        (ds4_model.cu:17166); it is the form that reserves the whole pool before placement (ds4_model.cu:17285). The
+        shipped example runs --tp 1 and no config asks for it, so the pool grows as experts land and the UMA cap is
+        the only bound on it - which is why the cap must not be switched off here."""
+        configs, example = self._ds4_envs()
+        for cfg in configs:
+            self.assertNotIn("MAYA_DS4_HELPER_SHARED", cfg["env"], sorted(cfg["env"]))
+        self.assertEqual(example["args"][example["args"].index("--tp") + 1], "1")
 
 
 if __name__ == "__main__":
