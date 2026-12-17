@@ -11462,7 +11462,10 @@ def set_up_ds4(a, prev: dict) -> Path | None:
                                  also_what="Maya's Q6_K n-gram tables, downloaded after it")
             if not preflight_download(a, Q.shown("deepseek", quant), d, [d / n for n in m_pre["files"]], m_pre):
                 return None
-    llama = tools_step(a, PY_PACKAGES + ["tokenizers"])   # 3 (the pack's Engram token map normalizes with it)
+    # (the pack's Engram token map normalizes with it; 1.0.0 removed Tokenizer.get_vocab_size, which
+    # tools/ds4/engram_hash.py:compressed_token_map reads, so the major is held to the 0.x every pack here was
+    # built with - 0.23.3 - until that builder is ported)
+    llama = tools_step(a, PY_PACKAGES + ["tokenizers<1"])   # 3
     meta = build_step(a, pc, llama, "maya-ds4")      # 4
     mixed_builds(a, pc, llama, "maya-ds4")           # (an NVIDIA card beside an AMD GPU: its engine too)
     m = ds4_gguf_model(quant) if gguf else ds4_model(quant)
