@@ -17,9 +17,28 @@ import os
 import shutil
 from pathlib import Path
 
-VERIFIED = ".maya-verified.json"          # the same record maya.py keeps: a file whose sha256 matched, by size and time
+VERIFIED = ".maya-verified.json"          # the same record maya.py keeps: a file whose sha256 matched, by its identity
 MIN_UNLISTED = 1 << 20                     # a GGUF the table lists by sha256 only is read from this size on
 SHARED_SMALL = 16 << 20                    # a file below this that several models share is only placed beside a model
+
+
+def file_identity(path: Path) -> dict | None:
+    """What a VERIFIED record has to name for it to mean *these* bytes: their size, their modification time, the
+    inode's change time, and the inode and device the file sits on.  None when it cannot be read.
+
+    Size and mtime_ns are the two a replacement can present - a copy that keeps its stamps, a hard link, a
+    `touch -r` - which is why a record of those two alone let a file of other contents inherit another file's check:
+    the n-gram tables of DeepSeek-V4.1-Flash-1017 and of -1214 are two files with the same name and the same size to
+    the byte.  ctime_ns is when the inode last changed and nothing in user space can set it, and inode/device say
+    which file is being spoken about at all - a re-created or newly linked file of the same length and the same
+    modification time is a different inode.  maya.py's verified_record is what reads these fields back; both writers
+    of a record go through here, so the two agree on what was promised."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns,
+            "inode": st.st_ino, "device": st.st_dev}
 
 
 def sha256_of(path: Path, progress=None) -> str:
@@ -129,18 +148,23 @@ def same_drive(a: Path, b: Path) -> bool:
 
 
 def record(dest: Path, sha: str) -> None:
-    """dest's sha256 matched: remember it as maya.py does (its size, its modification time and the digest that was
-    accepted), so it is not read again - and so that the record says *which* bytes were checked.  Size and time alone
-    would let a later file of the same length and time, of other contents, inherit the check: the n-gram tables of
-    DeepSeek-V4.1-Flash-1017 and of -1214 are the same size to the byte."""
+    """dest's sha256 matched: remember it as maya.py does - the digest that was accepted with the file's identity in
+    front of it (file_identity) - so it is not read again, and so that nothing else can inherit the check.  A record
+    of the size and the modification time alone says nothing about which bytes were checked, and a file of the same
+    length and time of other contents takes over a check it never earned."""
+    ident = file_identity(dest)
+    if ident is None:
+        return
     book_path = dest.parent / VERIFIED
     try:
         book = json.loads(book_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         book = {}
-    st = dest.stat()
-    book[dest.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": sha}
-    book_path.write_text(json.dumps(book, indent=1), encoding="utf-8")
+    book[dest.name] = dict(ident, sha256=sha)
+    try:
+        book_path.write_text(json.dumps(book, indent=1), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def place(path: Path, real: Path, size: int, digest: str, entries: list, models: Path, copy: bool, say) -> dict:

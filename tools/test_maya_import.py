@@ -81,6 +81,23 @@ class ImportTests(unittest.TestCase):
         with patch.object(maya, "sha256_ok", side_effect=AssertionError("read again")), patch.object(maya, "say"):
             self.assertTrue(maya.sha256_checked(self.models / "Model-A/a-00001.safetensors", sha(BIG)))
 
+    def test_the_record_written_here_is_a_record_of_these_bytes(self):
+        """maya_import.record() and maya.verified_record() must agree on what a check promised, or an imported file
+        is re-read by every setup (if they disagree) or a later file inherits a check it never earned (if they agree
+        on less than the bytes).  So: the record written for a placed file answers to it, and other bytes of the same
+        length written over it with its modification time put back exactly do not answer to it any more."""
+        dest = self.models / "GLM-5.3-Flash" / "model.gguf"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(BIG)
+        MI.record(dest, sha(BIG))
+        self.assertEqual(sha(BIG), maya.verified_digest(dest))
+        self.assertIsNotNone(maya.verified_record(dest, sha(BIG)))
+        st = dest.stat()
+        dest.write_bytes(b"C" * len(BIG))                            # (other bytes, the same length)
+        os.utime(dest, ns=(st.st_atime_ns, st.st_mtime_ns))           # (its time stamps put back as they were)
+        self.assertIsNone(maya.verified_record(dest, sha(BIG)))
+        self.assertIsNone(maya.verified_digest(dest))
+
     def test_unlisted_size_gguf_matched_by_hash_and_shared_file_follows_its_model(self):
         self.put("dl/1.part1", SHAPE)
         self.put("dl/2.dat", SHARED)

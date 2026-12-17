@@ -5102,16 +5102,41 @@ def sha256_ok(path: Path, want) -> bool:
     return sha256_of(path) in [w.lower() for w in ([want] if isinstance(want, str) else want)]
 
 
-VERIFIED = ".maya-verified.json"     # in a model folder: for every file whose sha256 matched, its size, its
-                                     # modification time and - since v1.2.19 - the digest that was accepted
+VERIFIED = ".maya-verified.json"     # in a model folder: for every file whose sha256 matched, the digest that was
+                                     # accepted and the identity of the bytes it was accepted for (file_identity)
+
+
+def record_believes(seen: dict, ident: dict | None, want=None) -> str | None:
+    """The digest a VERIFIED record (`seen`) attests to for a file as it now stands (`ident`: file_identity), when that
+    digest is one of `want`; None when it attests to nothing.  This is the whole of what makes a remembered check
+    mean something, and it is deliberately strict: every field the record names must answer to the file now, and a
+    record that names fewer fields than file_identity reports is not a weaker proof but no proof at all.
+
+    Because the fields were added one at a time, and each was added for a way the weaker record gave a false pass.
+    Size and modification time are what a replacement can present: DeepSeek's 1017 and 1214 n-gram tables are two
+    files of the same name and the same size to the byte, a copy carries its stamps or a `touch -r` fakes them, and a
+    file written over an existing one keeps its name, its length and its mtime while its contents - and its ctime,
+    which no user-space program can set - change underneath it.  inode and device say which file the record speaks of
+    at all.  A record that predates a field therefore means the file is read again here; once it has been, the record
+    is rewritten in full and the fast path holds from then on."""
+    digest = str(seen.get("sha256", "")).lower()
+    if not digest or ident is None:
+        return None
+    if any(seen.get(k) != ident[k] for k in ("size", "mtime_ns", "ctime_ns", "inode", "device")):
+        return None
+    if want is not None and digest not in [w.lower() for w in ([want] if isinstance(want, str) else want)]:
+        return None
+    return digest
 
 
 def remember_verified(path: Path, digest: str) -> None:
-    """Remember (VERIFIED) that path's bytes were checked as `digest`: its size and its modification time kept with
-    the digest, which is the only shape of the memory that can be believed again - see verified_record."""
-    st = path.stat()
+    """Remember (VERIFIED) that path's bytes were checked as `digest`, with the identity of exactly those bytes in
+    front of it (file_identity): that is the only shape of the memory that can be believed again - record_believes."""
+    ident = MI.file_identity(path)
+    if ident is None:
+        return
     book = read_json(path.parent / VERIFIED)
-    book[path.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": digest}
+    book[path.name] = dict(ident, sha256=digest)
     try:
         (path.parent / VERIFIED).write_text(json.dumps(book, indent=1), encoding="utf-8")
     except OSError:
@@ -5119,21 +5144,12 @@ def remember_verified(path: Path, digest: str) -> None:
 
 
 def sha256_checked(path: Path, want) -> bool:
-    """sha256_ok, read once: a file that matched is remembered (VERIFIED) with its size, its modification time and the
-    digest that was accepted, and it is not read again while all three still answer to what is asked now.
-
-    The accepted digest belongs in the record because size and time are no proof of what the bytes are. The n-gram
-    (Engram) tables DeepSeek published for 1017 and for 1214 carry the same file names and the same sizes to the byte
-    while their contents differ, and a hard link or a copy that keeps the time stamps moves such a file into a folder
-    whose record already says "checked". So a record that names no digest (one written before the digest was kept), or
-    one that names a digest nobody is asking for, is no check at all: the file is read again, and the record rewritten
-    with the digest that matched."""
-    book = read_json(path.parent / VERIFIED)
-    st = path.stat()
-    seen = book.get(path.name) or {}
+    """sha256_ok, read once: a file that matched is remembered (VERIFIED) with its identity and the digest that was
+    accepted, and it is not read again while the record still answers to that same file and to a digest asked for
+    now.  A record that names no digest, one that names a digest nobody is asking for, or one whose fields the file
+    has outgrown (see record_believes) is no check at all: the file is read, and the record rewritten."""
     wants = [w.lower() for w in ([want] if isinstance(want, str) else want)]
-    if seen.get("size") == st.st_size and seen.get("mtime_ns") == st.st_mtime_ns \
-            and str(seen.get("sha256", "")).lower() in wants:
+    if record_believes(read_json(path.parent / VERIFIED).get(path.name) or {}, MI.file_identity(path), wants):
         return True
     say(f"  checking {path.name}'s sha256 ...")
     got = sha256_of(path)
@@ -5144,33 +5160,20 @@ def sha256_checked(path: Path, want) -> bool:
 
 
 def verified_record(path: Path, want) -> dict | None:
-    """path's VERIFIED record, when it is one that says these very bytes were checked against `want`: the size and the
-    modification time it names are still the file's, and the digest it names is one of the ones asked for now.  None
-    otherwise - a record of another file's bytes, an old one that names no digest, or none at all, which means only
-    that this file has not been checked here yet."""
-    try:
-        st = path.stat()
-    except OSError:
-        return None
+    """path's VERIFIED record, when it is one that says these very bytes were checked against `want` (record_believes):
+    the record itself, with the digest in it lowercased.  None otherwise - a record of other bytes, an old one that
+    names fewer fields than the file has, or none at all, which means only that this file has not been checked here
+    yet."""
     seen = read_json(path.parent / VERIFIED).get(path.name) or {}
-    wants = [w.lower() for w in ([want] if isinstance(want, str) else want)]
-    digest = str(seen.get("sha256", "")).lower()
-    if seen.get("size") != st.st_size or seen.get("mtime_ns") != st.st_mtime_ns or digest not in wants:
-        return None
-    return dict(seen, sha256=digest)
+    digest = record_believes(seen, MI.file_identity(path), want)
+    return dict(seen, sha256=digest) if digest else None
 
 
 def verified_digest(path: Path) -> str | None:
-    """The digest VERIFIED says path was checked as, when the size and the modification time it names are still the
-    file's, and None when the record names no digest or describes other bytes.  For the places that hold no published
-    digest to compare with: all they can ask is whether two files were checked as one and the same file."""
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    seen = read_json(path.parent / VERIFIED).get(path.name) or {}
-    digest = str(seen.get("sha256", "")).lower()
-    return digest if digest and seen.get("size") == st.st_size and seen.get("mtime_ns") == st.st_mtime_ns else None
+    """The digest VERIFIED says path was checked as, when the record still answers to this exact file, and None when
+    it names no digest or describes other bytes.  For the places that hold no published digest to compare with: all
+    they can ask is whether two files were checked as one and the same file."""
+    return record_believes(read_json(path.parent / VERIFIED).get(path.name) or {}, MI.file_identity(path))
 
 
 def import_catalog(models: Path) -> list:
@@ -10200,8 +10203,10 @@ def ds4_table_dupes(pack: Path, d: Path) -> list:
     """A second copy of a file the pack reads from beside the model folder (a shared Engram set: Engram-Q6_K) left in
     the model folder d under the same name - Maya-XS v1's table shards after the update to v2 (#777): a hard link to
     the shared copy takes its place, so the disk holds one copy and any path to either name still works.  Only when
-    both were checked against the same published sha256 (VERIFIED, size and time unchanged) - else left as they are.
-    The names relinked."""
+    both were checked against the same published sha256 of these very bytes (verified_digest, whose record answers to
+    the file it speaks of) - else left as they are.  An installation whose records predate that still holds both copies
+    until its next setup has read the files once and written the records anew; keeping 100 GB of disk back is worth
+    less here than linking a file on a record that could have been written about other bytes.  The names relinked."""
     done = []
     for f in pack_index_files(pack) or []:
         if f.parent.resolve() == d.resolve() or not f.is_file():
@@ -10224,9 +10229,7 @@ def ds4_table_dupes(pack: Path, d: Path) -> list:
             os.link(f, tmp)
             os.replace(tmp, old)
             done.append(old.name)
-            book, st = read_json(d / VERIFIED), old.stat()   # (the same checked file now: not read again)
-            book[old.name] = {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "sha256": same}
-            (d / VERIFIED).write_text(json.dumps(book, indent=1), encoding="utf-8")
+            remember_verified(old, same)     # (of this inode as it now stands after the link: not read again)
         except OSError as x:
             tmp.unlink(missing_ok=True)
             warn(f"{old}: a second copy of {f} ({x}) - you can delete it")
@@ -10754,17 +10757,14 @@ def ds4_abl_engram_step(a, d: Path, models: Path) -> Path | None:
         except OSError as x:
             warn(f"the Engram tables of {src} could not be linked into {e} ({x}): downloaded instead")
             break
-        book, theirs = read_json(e / VERIFIED), read_json(src / VERIFIED)   # (the same files: checked there once)
         for f in files:
-            # (a record travels with a link only when it binds the file to the digest asked for here: the n-gram tables
-            #  of another model are the same size to the byte, and a hard link keeps the time stamps intact)
-            if f in theirs and theirs[f].get("size") == (e / f).stat().st_size and \
-                    str(theirs[f].get("sha256", "")).lower() == str(files[f][1]).lower():
-                book[f] = dict(theirs[f], sha256=str(files[f][1]).lower())
-        try:
-            (e / VERIFIED).write_text(json.dumps(book, indent=1), encoding="utf-8")
-        except OSError:
-            pass
+            # (the same files, checked there once - but a check travels with a link only as a record of the linked file
+            #  itself and only for the digest asked for here: making the link is a change to the inode, so its change
+            #  time moves, and the record written beside the other folder's file speaks of the moment before the link.
+            #  The n-gram tables of another model are the same size to the byte, so the digest asked for is the whole
+            #  of the question; verified_digest is what says a record really answers to its file)
+            if verified_digest(src / f) == str(files[f][1]).lower():
+                remember_verified(e / f, str(files[f][1]).lower())
         if not checked(files):
             fail(f"{src}: the Engram tables do not match their published sha256", "delete them and run the setup again")
         ok(f"the n-gram (Engram) tables: Kestrel's Q6_K, linked from {src} (no second copy) into {e}")
@@ -10992,14 +10992,12 @@ def ds4_link_engram(d: Path, m: dict, models: Path, prev: dict):
                 os.link(src, dst)
             except OSError:
                 continue
-            seen = verified_record(src, want)
-            if seen:   # (the bytes that digest names, the same size and time: its check holds here as it held there)
-                book = read_json(d / VERIFIED)
-                book[name] = seen
-                try:
-                    (d / VERIFIED).write_text(json.dumps(book, indent=1), encoding="utf-8")
-                except OSError:
-                    pass
+            # (its check holds here as it held there, but not as a record copied from there: making a hard link is
+            #  itself a change to the inode, so its change time moves and the record written beside the other folder's
+            #  file speaks of the moment before the link.  Asked of the new file, it answers to nothing and 101 GB of
+            #  right bytes would be read again at every setup.  The digest is established - it was just taken of this
+            #  very inode - so it is remembered here, of this file, as it now stands)
+            remember_verified(dst, want)
             ok(f"{name}: linked from {o} (its sha256 is the one this quant's manifest pins)")
             break
 
@@ -14072,14 +14070,10 @@ def link_published(dst: Path, size: int, sha: str, places: list) -> Path | None:
             os.link(src, dst)
         except OSError:
             continue
-        seen = verified_record(src, sha)
-        if seen:   # (a hard link of the bytes that digest names: the same size and time, so its check holds here too)
-            book = read_json(dst.parent / VERIFIED)
-            book[dst.name] = seen
-            try:
-                (dst.parent / VERIFIED).write_text(json.dumps(book, indent=1), encoding="utf-8")
-            except OSError:
-                pass
+        # (the check holds here too - it was just taken of this very inode - but as a record of the file as it stands
+        #  now: making a hard link is a change to the inode, so its change time moves, and the record written beside the
+        #  other folder's file speaks of the moment before the link)
+        remember_verified(dst, sha)
         ok(f"{dst.name}: linked from {src.parent} (the same file, one copy)")
         return src
     return None

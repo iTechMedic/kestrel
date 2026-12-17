@@ -1052,10 +1052,9 @@ class Gguf(unittest.TestCase):
             (e / n).write_bytes(right)
         (pack / "tensors.txt").write_text("file 0 V2-00001-of-00003.gguf\n" + "".join(
             f"file {i + 1} ../Engram-Q6_K/{n}\n" for i, n in enumerate(names)), encoding="utf-8")
-        for where, what in ((d, left), (e, right)):
-            (where / maya.VERIFIED).write_text(json.dumps({n: {"size": (where / n).stat().st_size,
-                "mtime_ns": (where / n).stat().st_mtime_ns, "sha256": hashlib.sha256(what).hexdigest()}
-                for n in names}), encoding="utf-8")
+        for where, what in ((d, left), (e, right)):     # (records as the setup writes them, of these very bytes)
+            for n in names:
+                maya.remember_verified(where / n, hashlib.sha256(what).hexdigest())
         return d, e, names
 
     def test_table_dupes_share_one_copy(self):
@@ -1074,6 +1073,25 @@ class Gguf(unittest.TestCase):
             self.assertTrue((e / names[0]).is_file() and (d / names[0]).is_file())
             with patch.object(maya, "ok", lambda *a: None):
                 self.assertEqual(maya.ds4_table_dupes(d.parent / "Maya-XS" / "maya-ds4", d), [])  # (one copy already)
+
+    def test_a_dupe_whose_record_names_no_file_is_not_linked(self):
+        """v1.2.19's record - the digest with its size and modification time, nothing naming the file it was taken of -
+        is no promise that these bytes were checked, so #777's link is not made and both copies stay: the disk back is
+        worth less here than a link made on a record another file could take over (the 1017 and 1214 n-gram tables
+        again: one name, one size, other bytes).  The next setup reads them once, records them anew, and the copy goes
+        then."""
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as t:
+            d, e, names = self.dupes(Path(t), b"x" * 64, b"x" * 64)
+            for where in (d, e):                        # (the same digests, stripped of the file they name)
+                book = json.loads((where / maya.VERIFIED).read_text())
+                (where / maya.VERIFIED).write_text(json.dumps({n: {k: v for k, v in book[n].items()
+                    if k in ("size", "mtime_ns", "sha256")} for n in names}), encoding="utf-8")
+            with patch.object(maya, "ok", lambda *a: None), patch.object(maya, "warn", lambda *a: None):
+                self.assertEqual(maya.ds4_table_dupes(d.parent / "Maya-XS" / "maya-ds4", d), [])
+            for n in names:
+                self.assertFalse(os.path.samefile(d / n, e / n))
+                self.assertEqual((d / n).read_bytes(), b"x" * 64)
 
     def test_a_dupe_of_other_bytes_is_not_linked(self):
         """Two files of one name and the same length, each folder's record binding its own digest: they were never

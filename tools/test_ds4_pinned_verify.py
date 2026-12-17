@@ -8,6 +8,9 @@ hard link moves such a file from one model's folder into the other's keeping its
 record the setups before v1.2.19 wrote says nothing about what it checked.  So an installation with another model's
 tables in it must stop the setup by name before its pack is built or an older pack of it is reused - and an
 installation whose bytes are right must cost nothing, because the record that names the accepted digest is believed.
+Believed, that is, only while it is a record of *these* bytes: its digest travels with the file's size, its
+modification time, the inode's change time and the inode itself, because a file written over a checked one - or
+another file of the same length carrying the same stamps - can otherwise take over a check it never earned.
 
 No GPU, no network, no model files: the shards are a few kilobytes each.
 
@@ -19,6 +22,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -83,23 +87,40 @@ class PinnedVerifyTests(unittest.TestCase):
 
     def install(self, files: dict | None = None, record: str = "legacy"):
         """Write an installation: the files given over the default (right) ones, and a verification record for each -
-        "legacy" as the setups before v1.2.19 wrote it (its size and modification time, no digest), "verified" naming
-        the digest this model pins, "other" naming another digest, "none" for no record at all."""
+        "legacy" as the setups before v1.2.19 wrote it (its size and modification time, no digest), "digest" as v1.2.19
+        did (the digest with its size and modification time, no inode and no change time), "verified" as the setup
+        writes it now through maya.remember_verified (the digest with the full identity of those bytes), "other" naming
+        another digest, "none" for no record at all.  "verified" names the digest of the bytes that were written,
+        wrong ones included, exactly as a check of a damaged folder would have."""
         files = dict(self.right, **(files or {}))
         for n, b in files.items():
             (self.d / n).write_bytes(b)
+        if record == "verified":
+            for n, b in files.items():
+                maya.remember_verified(self.d / n, sha(b))
+            return files
         book = {}
         if record != "none":
             for n, b in files.items():
                 st = (self.d / n).stat()
                 r = {"size": st.st_size, "mtime_ns": st.st_mtime_ns}
-                if record == "verified":
+                if record == "digest":
                     r["sha256"] = self.m["sha256"][n]
                 elif record == "other":
                     r["sha256"] = sha(b"checked as something else")
                 book[n] = r
             (self.d / maya.VERIFIED).write_text(json.dumps(book), encoding="utf-8")
         return files
+
+    def swap(self, name: str, blob: bytes) -> None:
+        """Write other bytes over a file that has been checked, of the same length, and put its modification time back
+        exactly: the shape of a folder a copy, a link or a `touch -r` has changed under.  What cannot be put back is
+        the inode's change time - and its inode, if the file was replaced rather than written over."""
+        p = self.d / name
+        assert p.stat().st_size == len(blob)
+        st = p.stat()
+        p.write_bytes(blob)
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
 
     def run_model_step(self):
         """ds4_model_step's answer, with its text returned whatever it says: the files it accepted, or None when the
@@ -167,7 +188,89 @@ class PinnedVerifyTests(unittest.TestCase):
         self.assertIsNone(files, f"the link step's warning went nowhere: {said}")
         self.assertIn(TABLE, said)
 
-    # --- what must keep working, and cheaply ----------------------------------------------------------------
+    # --- the record of a check: which bytes it was a check of -----------------------------------------------
+    def test_replaced_bytes_of_equal_size_and_time_are_not_believed(self):
+        """The false pass neither the digest nor the timestamps catch: a file the setup had verified is written over
+        with other bytes of the same length, its modification time put back to the ns.  Size and mtime still answer to
+        the record - the inode's change time does not - so the file is read again and the folder is stopped by name."""
+        self.install(record="verified")
+        self.assertIsNotNone(self.run_model_step()[0], "the fast path itself does not hold")
+        self.assertEqual([], self.reads, "a believed record still cost a read")
+        self.swap(TABLE, self.wrong[TABLE])
+        st = (self.d / TABLE).stat()
+        was = self.book()[TABLE]
+        self.assertEqual((was["size"], was["mtime_ns"]), (st.st_size, st.st_mtime_ns))
+                                                    # (a check of size and mtime alone would pass here)
+        self.assertNotEqual(was.get("ctime_ns"), st.st_ctime_ns)          # (what gives it away)
+        self.assertIsNone(maya.verified_record(self.d / TABLE, self.m["sha256"][TABLE]))
+        files, said = self.run_model_step()
+        self.assertIsNone(files, f"other bytes inherited a check they never earned: {said}")
+        self.assertIn(TABLE, self.reads, "it was not even read")
+        self.assertIn(TABLE, said)
+
+    def test_a_file_rewritten_with_its_own_bytes_is_read_back_and_accepted(self):
+        """The same, but the bytes are the model's own: read once because the record no longer speaks of these
+        bytes, accepted, and believed from then on."""
+        self.install(record="verified")
+        self.run_model_step()
+        self.swap(SHARD_A, self.right[SHARD_A])
+        self.reads.clear()
+        files, said = self.run_model_step()
+        self.assertIsNotNone(files, said)
+        self.assertEqual([SHARD_A], self.reads)
+        self.reads.clear()
+        self.assertIsNotNone(self.run_model_step()[0], "the rewritten record was not believed")
+        self.assertEqual([], self.reads)
+
+    def test_another_files_bytes_kept_in_the_same_inode_shape_are_read_back(self):
+        """A copy that carries its time stamps is a different inode: not the file the record was written about, so it
+        is read again - whatever its size and modification time say."""
+        self.install(record="verified")
+        self.run_model_step()
+        self.reads.clear()
+        src = self.d / SHARD_B
+        held = self.root / "carried-over"
+        held.mkdir()
+        shutil.copy2(src, held / SHARD_B)
+        os.replace(held / SHARD_B, src)                   # (a different inode, the same bytes, size and times)
+        self.assertIsNone(maya.verified_record(src, self.m["sha256"][SHARD_B]))
+        files, said = self.run_model_step()
+        self.assertIsNotNone(files, said)
+        self.assertEqual([SHARD_B], self.reads)
+
+    def test_a_hard_linked_table_keeps_the_fast_path(self):
+        """The dedup the installer lives on: a table linked from the folder beside it is the same inode, so the record
+        that travels with the link is still a record of these bytes and nothing is read for it twice."""
+        (self.donor / TABLE).write_bytes(self.right[TABLE])
+        maya.remember_verified(self.donor / TABLE, sha(self.right[TABLE]))
+        self.install({OTHER: self.wrong[OTHER]})           # (the other table already here, and the wrong one)
+        (self.d / TABLE).unlink()                          # (the one to be linked in is not there yet)
+        self.reads.clear()
+        maya.ds4_link_engram(self.d, self.m, self.models, {})
+        self.assertEqual((self.donor / TABLE).stat().st_ino, (self.d / TABLE).stat().st_ino)     # (a link, no copy)
+        self.assertNotIn(TABLE, self.reads, "a record the link step could believe still cost a read")
+                                                    # (the table still here has only a legacy record: it is read)
+        self.reads.clear()
+        files, said = self.run_model_step()
+        self.assertIsNone(files, "the wrong table went unseen")            # (the folder still stops on OTHER)
+        self.assertNotIn(TABLE, self.reads, "the record that came with the link was not believed")
+        self.assertIn(OTHER, self.reads)
+
+    def test_a_record_of_the_digest_but_not_the_file_is_read_back_once(self):
+        """v1.2.19's record - the digest, its size and its modification time, no inode and no change time - promises
+        less than the setup needs to know it is speaking about these bytes: one pass over the folder, and the fast
+        path holds after it."""
+        self.install(record="digest")
+        files, said = self.run_model_step()
+        self.assertIsNotNone(files, said)
+        self.assertEqual(sorted(NAMES), sorted(self.reads))
+        self.assertEqual(list(maya.MI.file_identity(self.d / TABLE)),
+                         [k for k in self.book()[TABLE] if k != "sha256"])     # (rewritten with the whole identity)
+        self.reads.clear()
+        self.assertIsNotNone(self.run_model_step()[0], "the full record just written was not believed")
+        self.assertEqual([], self.reads)
+
+    # --- what must keep working, and cheaply -------------------------------------------------------------
     def test_valid_install_with_cached_verification_reads_nothing(self):
         """The normal case: every record names the digest this manifest pins, so the installation is accepted without
         one byte of it being read."""
