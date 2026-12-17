@@ -226,3 +226,74 @@ those, so they do not gate the preflight.  They do gate a release, and they are 
 What the preflight still has to establish, and cannot be shown on a laptop: that the SSE path really yields a
 first-token timestamp through this front end (Phase 4's evidence has none), that `thinking: off` actually suppresses
 the reasoning block for both packs, and that the sandbox builds on the rig.
+
+## 10. The preflight, run on the rig (2026-12-17)
+
+Both arms ran the eight items at 32768 context on `rig-01`, same build as §4 (`5ac524d2…15de202b`, no rebuild), each
+arm in its own run directory, `DS4_LANE_CAL` and `MAYA_DS4_LATE_FILE` unset for both, packs untouched at the end of
+every start (`pack_modified: false` - 8 files in the EXL3 pack, 11 in Maya-XS).  Engine time: **7.5 min of the 20
+authorised** - four starts of 51-172 s, not two, because the first start on each arm measured the wrong thing.  That is
+what the preflight was for.
+
+**Three defects, none of them about the two routes.**
+
+1. `thinking: "off"` is not a switch on the OpenAI-completions path.  `serve/model_api.py:124` maps `think` to
+   `chat_template_kwargs.enable_thinking`, and `serve/server.py:3773` fills the config's `reasoning_effort: "high"`
+   into any request that names no level of its own, so the first start on each arm generated a reasoning block on all
+   eight items - one coding answer spent 605 of its 640 tokens on thinking and then reported `finish_reason: "length"`
+   as though the model had run out of budget.  The request now names `enable_thinking: false` itself; a live request
+   against the EXL3 front end came back with `reasoning: null`.
+2. The sampler kept `/proc/meminfo`'s trailing colons, recording `memavailable:_gib` while the report asked for
+   `memavailable_gib`: a start that had measured its memory printed `n/a` for it.  The keys are stripped at the source.
+3. The sampler asked `pgrep -f "--pack <path>"`.  `pgrep` read the pattern, which starts with `--`, as an option, found
+   no process, and the start recorded **no engine RSS at all** - the figure this phase exists to compare - while its
+   VRAM columns went on looking healthy.  The engine is now found in the same `/proc` table the gate uses, keyed on the
+   pack it holds, and an engine holding a different pack is not counted as this run's memory.
+
+Each is covered by a CPU test (`test-ds4-scored.py`, 28 tests, green on the workstation and on the rig; `257e8d6c`,
+`5331476c`).  The two summaries on disk still carry the old spellings, so `preflight-report.md` prints `n/a` for engine
+RSS, MemAvailable and GPUReclaim and shows `renderD128`/`renderD129` as columns: that is what those two starts
+recorded.  The figures below are read off the summaries themselves, and the full benchmark's starts will render from
+the report instead.
+
+**Measured, clean starts, 8 items, thinking off, one start per arm.**  Throughput columns are the engine's own per-item
+timings (median over the items that generated); TTFT is the first token read off the stream.
+
+| | gguf-xs (Maya-XS) | exl3-29 |
+| --- | --- | --- |
+| process to ready | 48 s | 51 s |
+| start wall (ready + 8 requests + teardown) | 73.9 s | 120.0 s |
+| TTFT median / max | 0.394 / 1.273 s | 2.673 / 14.137 s |
+| prefill, engine-reported | 191.3 tok/s | 42.4 tok/s |
+| decode, engine-reported | 103.05 tok/s | 27.65 tok/s |
+| draft acceptance, summed over items | 0.859 | 0.845 |
+| generated tokens (2,944 available) | 1264 | 1151 |
+| GTT peak | 84.99 GiB | 93.31 GiB |
+| least free VRAM, card1 / card2 | 720.7 / 339.8 MiB | 683.7 / 340.2 MiB |
+| MemAvailable floor / GPUReclaim peak | 22.32 / 221.95 GiB | 22.34 / 222.95 GiB |
+| items that hit their token cap | 2 of 8 (`ext-17`, `rsn-40`) | 2 of 8 (`rsn-39`, `rsn-40`) |
+| verdicts | 6 pass, 2 fail | 5 pass, 3 fail |
+
+The preflight also closed §9's last unproven claims: the SSE path yields a first-token timestamp for 8/8 items on both
+arms, the coding answers graded inside the rig's sandbox, and no foreign engine appeared in either start's gate.  What
+it is not: a route comparison.  One start per arm, eight items, and a 1-1 discordant split gives McNemar's exact
+p = 1.0 - the accuracy difference (6/8 vs 5/8) is indistinguishable from nothing.
+
+**§8 question 1: no, the frozen budgets do not fit, and they break on different items per route.**
+
+- `rsn-40` exhausted its 384 tokens on both arms.
+- `ext-17` ("give the ISO-8601 week number for 2027-02-28", 128 tokens): EXL3 answered `10` in 2 tokens and passed;
+  Maya-XS wrote a 128-token derivation, was cut mid-sentence and failed.
+- `rsn-39` is that event mirrored: Maya-XS finished inside 301 tokens with the right 426; EXL3 ran to 384, answered 61,
+  and failed.
+
+So a strict frozen-corpus score measures each route's verbosity alongside its correctness, and at a quarter of items
+per arm truncated, *which* items is itself a property of the route.  §8's two options are unchanged; the preflight only
+puts a price on them: keeping `scored-1-subset` frozen stays comparable with the GLM numbers and forces the truncation
+column to be read as part of the result, while a budget-fitted `scored-2-subset` would measure answers instead of
+verbosity and cost the GLM comparison.  This is a decision to make before six starts, not after.
+
+**What the six starts will cost.**  The preflight came in at the bottom of §6's bands - 73.9 s and 120.0 s against
+4-6 and 5-11 min estimated - because the items answered in 2-384 tokens instead of filling their budgets.  §6's numbers
+are bounded by those budgets rather than by measured generation, so they stay the ceiling: ~18 min GGUF, ~35-75 min
+EXL3, and the longer items of the remaining 32 are why it is a range and not a smaller number.
