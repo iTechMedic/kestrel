@@ -27,6 +27,15 @@
 // that gives up with the device otherwise idle is what a wrong reader looks like from here too.  ctest holds the
 // case alone (RUN_SERIAL) so no co-runner is expected; without evidence a give-up FAILS.
 //
+// A failed case is one of two classes, and only one of them can ever become that skip (lane_wait_verdict):
+//   confirmed - a row that is not what the case says for a token whose wait was ANSWERED, or a seq word that
+//     broke the protocol.  The route produced an answer that is wrong; whoever else happened to hold the device
+//     is no defence, so it FAILS with evidence and without it.
+//   stalled - a wait that gave up (wait_diag) and whatever that token's row then carries.  Undetermined: the
+//     readers never got to say anything, so with independent evidence it is the scheduler's, and without it a FAIL.
+// LW_SKIP_POLICY=1 (ctest hip_glm_win_lane_wait_skip_policy) runs the rule against injected failures, so the
+// distinction is covered by a test and not only by this comment.
+//
 // The defect itself is covered by a case of its own, LW_UNMASKED=1 (ctest hip_glm_win_lane_wait_unmasked): the
 // window's scalar arm fed the generic unmasked reader, as it was before the reader choice was factored out.  It
 // waits out one whole spin budget (~30 s on the rig) and passes BY GIVING UP, which is why it is not in the fast
@@ -89,6 +98,12 @@ void expect(bool ok, const char* what) {
     }
 }
 
+/// An env switch as the cases read it: present, and not "0".
+bool env_on(const char* key) {
+    const char* v = std::getenv(key);
+    return v != nullptr && v[0] != '\0' && std::strcmp(v, "0") != 0;
+}
+
 void set_rows_env(const char* v) {
 #if defined(_WIN32)
     _putenv_s("MAYA_GLM_WIN_WAIT_ROWS", v != nullptr ? v : "");
@@ -138,6 +153,33 @@ struct Contention {
     bool evidence() const { return other_process || max_busy >= kIdleBusyPct; }
 };
 
+// A failed case's two classes (the header): a row the route confirmed wrong, and a wait that never got an answer.
+constexpr int kInjectData = 1;    // a row off by one with every wait answered
+constexpr int kInjectStall = 2;   // a wait that reports it gave up, and the row it then added
+int g_inject = 0;                 // (only check_skip_policy sets these two: no ordinary run can fake a verdict)
+int g_force_evidence = 0;
+int g_stalled_at_setup = 0;       // (run_case's last verdict: 77 given before any row or seq word was read at all)
+
+/// check_skip_policy's stand-in for a device another process holds - the shape device_contention reports, with why
+/// naming the hook, so a line it produces can never be read as the driver's own word.
+Contention forced_contention() {
+    Contention c;
+    c.other_process = true;
+    c.other_pid = 1;
+    std::snprintf(c.node, sizeof c.node, "forced");
+    std::snprintf(c.why, sizeof c.why, "%s", "LW_SKIP_POLICY's own hook: no process was actually seen");
+    return c;
+}
+
+/// What a failed case means.  A confirmed wrong row outranks a give-up in the same case: the route did answer that
+/// token and still got it wrong.  Only a case whose failure is nothing but give-ups can be somebody else's doing,
+/// and then only on a signal taken from outside the mailbox - never on the mailbox's own word.
+int lane_wait_verdict(int confirmed, int stalled, const Contention& c) {
+    if (confirmed != 0) return 1;
+    if (stalled == 0) return 0;
+    return c.evidence() ? 77 : 1;
+}
+
 #if defined(__linux__)
 /// A directory entry's name into one of these buffers (a dirent's d_name is 256 bytes long, which snprintf would
 /// warn about for a 32-byte node name; a DRM node name is "card1" or "renderD128").
@@ -182,6 +224,7 @@ bool drm_nodes(int dev, char* card, size_t ncard, char* render, size_t nrender) 
 /// either lane reads as busy, and on the peer stream that is exactly what a stranded helper looks like.
 Contention device_contention() {
     Contention c;
+    if (g_force_evidence != 0) return forced_contention();   // (check_skip_policy's rule check, and nothing else)
 #if defined(__linux__)
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) {
@@ -356,6 +399,7 @@ void peer_close(Peer& p) {   // (what is being released is gone either way: the 
 /// route flags that token with kSeqNoAddBit and the helper writes no part.  `rows` picks the arm.  0 passed, 1
 /// failed, 77 the device was not ours to hold.
 int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
+    g_stalled_at_setup = 0;
     // token t's experts are in the lead's table when its bit is clear (pne == 0), in the helper's when set
     std::vector<unsigned long long> tab((size_t) g_layers * NE, 0x1000ull);
     for (int l = 0; l < g_layers; ++l)
@@ -432,6 +476,7 @@ int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
                                  "SKIP: %s - the helper lane gave up waiting its route while %s: the two lanes lost "
                                  "their lockstep to someone else, so this run says nothing about the readers\n",
                                  name, c.why);
+                    g_stalled_at_setup = 1;   // (nothing of the case was ever read: not a verdict about anything)
                     return 77;
                 }
                 std::fprintf(stderr,
@@ -451,27 +496,48 @@ int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
     CK(cudaMemcpy(got.data(), p.out_d, got.size() * sizeof(float), cudaMemcpyDeviceToHost));
     std::vector<unsigned int> diag((size_t) kT * 16);
     CK(cudaMemcpy(diag.data(), p.diag_d, diag.size() * sizeof(unsigned int), cudaMemcpyDeviceToHost));
+    // check_skip_policy's two shapes of failure, on the host's copies of what this case observed: the GPU work is
+    // the same, only the verdict's inputs change.  Each one is named in the log, so an injected line cannot be
+    // mistaken for a measurement - and no ordinary run reaches here with g_inject set.
+    // (the two land on different tokens on purpose: their combination is one of the rule's cases, and a give-up on
+    //  the token whose row is wrong would swallow that row)
+    if ((g_inject & kInjectData) != 0) {
+        std::fprintf(stderr, "INJECT %s: token 1 row 0 off by one, its wait answered (the verdict rule, not the "
+                             "readers)\n", name);
+        got[E] += 1.0f;
+    }
+    if ((g_inject & kInjectStall) != 0) {
+        std::fprintf(stderr, "INJECT %s: token 0 reports its wait gave up (the verdict rule, not the readers)\n", name);
+        diag[0] = 1u;
+        diag[1] = 2u;   // kind 2: the CPU-lane answer never matched
+    }
 
     // every layer of every iteration adds its own value: (t + 1) * (2^g_layers - 1), a helper token at all
     float want[kT] = {};
     const float layers_bits = (float) ((1 << g_layers) - 1);
     for (int t = 0; t < kT; ++t)
         want[t] = (helper_mask & (1 << t)) != 0 ? (float) g_iters * (float) (t + 1) * layers_bits : 0.0f;
-    int bad = 0;
+    // two classes, and only one of them is ever a skip: a row whose wait was ANSWERED and is still wrong is the
+    // product's (confirmed), a row whose wait gave up proved nothing either way (stalled).  A token that gave up
+    // cannot also convict the readers with the row it added after giving up, so its mismatches are not confirmed.
+    int confirmed = 0, stalled = 0;
     for (int t = 0; t < kT; ++t) {
+        const bool gave_up = diag[t * 16] != 0u;   // kind 2 = the CPU-lane answer never matched
+        if (gave_up) {
+            std::fprintf(stderr, "GAVE UP %s: token %d kind %u need %u saw %u\n", name, t, diag[t * 16 + 1],
+                         diag[t * 16 + 2], diag[t * 16 + 3]);
+            ++stalled;
+        }
+        int bad = 0;
         for (int i = 0; i < E; ++i) {
             const float v = got[(size_t) t * E + i];
             if (std::fabs(v - want[t]) > 1e-4f) {
-                if (bad < 3)
+                if (!gave_up && confirmed < 3)
                     std::fprintf(stderr, "MISMATCH %s: token %d row %d got %.4f want %.4f\n", name, t, i, v, want[t]);
                 ++bad;
             }
         }
-        if (diag[t * 16] != 0u) {   // a wait that gave up: kind 2 = the CPU-lane answer never matched
-            std::fprintf(stderr, "GAVE UP %s: token %d kind %u need %u saw %u\n", name, t, diag[t * 16 + 1],
-                         diag[t * 16 + 2], diag[t * 16 + 3]);
-            ++bad;
-        }
+        if (!gave_up) confirmed += bad;
     }
     // the case's shape only exists if the route flagged what the case says it flagged: the seq word of a token the
     // helper has no experts for carries kSeqNoAddBit, and the helper's ack never does. Were either side to change,
@@ -483,18 +549,19 @@ int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
         const bool bit = (seq_after[t] & mb::kSeqNoAddBit) != 0u;
         const unsigned int ack = p.mb_h->ans[t].seq;   // (the last layer of the last iteration)
         if (bit != flagged || (ack & mb::kSeqNoAddBit) != 0u || ack != (seq_after[t] & ~mb::kSeqNoAddBit)) {
-            if (bad < 3)
+            if (confirmed < 3)
                 std::fprintf(stderr, "PROTOCOL %s: token %d seq=%08x flags no-add %d (case says %d), ack=%08x\n",
                              name, t, seq_after[t], (int) bit, (int) flagged, ack);
-            ++bad;
+            ++confirmed;   // (the mailbox's contract, not a scheduling question: always the product's)
         }
     }
     std::printf("%-34s %-7s mask=0x%x adds=%d bad=%d %.1f ms\n", name, rows ? "rows" : "scalar", helper_mask,
-                g_layers * g_iters, bad, ms);
-    if (bad == 0) return 0;
+                g_layers * g_iters, confirmed + stalled, ms);
+    if (confirmed == 0 && stalled == 0) return 0;
     // the protocol's own words: what each token waited for, what answered it, which layers landed
-    std::fprintf(stderr, "FAIL: %s (%d) - route_error=%d, layers %d x %d iterations, want %s\n", name, bad,
-                 *p.err_h, g_layers, g_iters, helper_mask == 0 ? "no add" : "every layer's answer");
+    std::fprintf(stderr, "CASE %s (%d confirmed, %d stalled) - route_error=%d, layers %d x %d iterations, want %s\n",
+                 name, confirmed, stalled, *p.err_h, g_layers, g_iters,
+                 helper_mask == 0 ? "no add" : "every layer's answer");
     for (int t = 0; t < kT; ++t) {
         const int landed = (helper_mask & (1 << t)) != 0 && want[t] > 0.0f
                                ? (int) lroundf(got[(size_t) t * E] / ((float) g_iters * (float) (t + 1)))
@@ -502,13 +569,20 @@ int run_case(Peer& p, int helper_mask, bool rows, const char* name) {
         std::fprintf(stderr, "  token %d: seq=%08x ack=%08x sum=%.4f layers landed=%04x\n", t, seq_after[t],
                      (unsigned) p.mb_h->ans[t].seq, got[(size_t) t * E], landed);
     }
-    // only what the driver itself reports can turn a failed case into a skip: a case that lost the device mid-run
-    // says nothing about the readers, and one that failed with the device otherwise idle says everything
-    const Contention c = device_contention();   // (both lanes are synced above)
-    if (c.evidence()) {
+    // a confirmed wrong row is answered before the driver is even asked; only a case that failed with nothing but
+    // give-ups can be somebody else's use of the device, and only what the driver itself reports says so
+    const Contention c = confirmed != 0 ? Contention{} : device_contention();   // (both lanes are synced above)
+    const int verdict = lane_wait_verdict(confirmed, stalled, c);
+    if (verdict == 77) {
         std::fprintf(stderr, "SKIP: %s - %s, so this verdict is not the readers'\n", name, c.why);
         return 77;
     }
+    if (confirmed != 0)
+        std::fprintf(stderr, "FAIL: %s - %d row(s) wrong with the waits answered: a wrong answer stays a failure "
+                             "however the device is scheduled (%s)\n", name, confirmed, c.why);
+    else
+        std::fprintf(stderr, "FAIL: %s - %d wait(s) gave up and %s: that is the mailbox or a reader, not the "
+                             "scheduler\n", name, stalled, c.why);
     return 1;
 }
 
@@ -597,6 +671,46 @@ int run_unmasked_negative(Peer& p) {
     return bad;
 }
 
+/// The verdict rule on its own (LW_SKIP_POLICY=1, ctest hip_glm_win_lane_wait_skip_policy): contention must never be
+/// able to wash away an answer that is provably wrong.  Every run here is an ordinary answered case on the GPU;
+/// what changes is only what the verdict is handed, and each injection says so in the log.
+int check_skip_policy(Peer& p) {
+    struct Want {
+        int inject;
+        int evidence;
+        int rc;
+        const char* name;
+        const char* what;
+    };
+    const Want wants[] = {
+        {kInjectData, 1, 1, "policy/confirmed+evidence",
+         "a row the route confirmed wrong FAILS with the device admittedly shared"},
+        {kInjectData, 0, 1, "policy/confirmed", "a row the route confirmed wrong FAILS with the device idle"},
+        {kInjectData | kInjectStall, 1, 1, "policy/confirmed+stalled+evidence",
+         "a confirmed wrong row outranks a give-up in the same case"},
+        {kInjectStall, 1, 77, "policy/stalled+evidence",
+         "a case that lost nothing but waits skips on the driver's word that someone else had the device"},
+        {kInjectStall, 0, 1, "policy/stalled", "a case that lost nothing but waits FAILS with nothing to show"},
+    };
+    for (const Want& w : wants) {
+        g_inject = w.inject;
+        g_force_evidence = w.evidence;
+        const int rc = run_case(p, (1 << kT) - 1, false, w.name);
+        g_inject = 0;
+        g_force_evidence = 0;
+        // a 77 that arrives before any verdict (the helper lane lost its route to a real co-runner) says nothing
+        // about this rule and skips the whole case; a 77 from the verdict path when a FAIL is wanted is exactly the
+        // regression this case exists to catch, so it is judged and not excused
+        if (rc == 77 && w.rc != 77 && g_stalled_at_setup != 0) {
+            std::fprintf(stderr, "SKIP: %s - the device was not ours to hold while the verdict rule ran\n", w.name);
+            return 77;
+        }
+        std::printf("%-34s verdict=%d want=%d %s\n", w.name, rc, w.rc, rc == w.rc ? "ok" : "WRONG");
+        expect(rc == w.rc, w.what);
+    }
+    return g_fails == 0 ? 0 : 1;
+}
+
 /// No peer: the host CPU lane's own answer through the same dispatch, and the two answers that must not be
 /// waited for at all (a seq word 0, a null seq slot).  The generic readers' behaviour, unchanged.
 int run_cpu_lane(bool rows) {
@@ -678,6 +792,13 @@ int main(int argc, char** argv) {
         const Contention c0 = device_contention();
         std::printf("%-34s %s\n", "device/baseline", c0.evidence() ? c0.why : "ours, and idle");
     }
+    if (env_on("LW_SKIP_POLICY")) {   // the verdict rule, not the readers: its own ctest case, no cases run
+        const int rc = check_skip_policy(p);
+        peer_close(p);
+        if (rc != 0) return rc;
+        std::printf("ALL GLM WINDOW LANE-WAIT VERDICT-RULE CHECKS PASSED\n");
+        return 0;
+    }
     // the cases the helper has work for come first: they double as the proof that this run has the device to
     // itself (see run_case), and only then the flagged one - a wrong reader turns that into a ~30 s stall a token,
     // so a regression spends its time on the case that names the defect instead of on six of them
@@ -695,9 +816,7 @@ int main(int argc, char** argv) {
     CASE(0, true, "peer/flagged-no-add/rows");
 #undef CASE
     // LW_UNMASKED=1 (its own ctest case): the defect on purpose, at one whole spin budget a layer
-    int rc = 0;
-    const char* neg = std::getenv("LW_UNMASKED");
-    if (neg != nullptr && neg[0] != '\0' && std::strcmp(neg, "0") != 0) rc = run_unmasked_negative(p);
+    int rc = env_on("LW_UNMASKED") ? run_unmasked_negative(p) : 0;   // its own ctest case, at one spin budget a layer
     peer_close(p);
     if (rc != 0) return rc;
     if (run_cpu_lane(false) != 0) return 1;
