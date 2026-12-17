@@ -298,20 +298,22 @@ def meminfo_gib(path="/proc/meminfo"):
 class Sample(threading.Thread):
     """VRAM used and free per card, GTT, MemAvailable, GPUReclaim and this run's engine RSS, twice a second.
 
-    Keyed on `--pack <this run's pack>`: Phase 2's pattern matched only the GGUF pack's folder, so the 2.9 bpw starts
-    recorded no engine RSS at all.  Free VRAM is kept as a *minimum*, because the question asked of it ("did the
-    1024 MiB reserve hold") is a floor question, and Phase 4's single window-wide sampler file could not answer it per
-    start.
+    The engine is found in the process table by the pack it was given - Phase 2's pattern matched only the GGUF pack's
+    folder, so the 2.9 bpw starts recorded no engine RSS at all, and the first version of this used
+    `pgrep -f "--pack <path>"`, which made `pgrep` read the pattern as an option, returned nothing, and recorded no RSS
+    for either arm while still reporting VRAM as if the read had happened.  Free VRAM is kept as a *minimum*, because
+    the question asked of it ("did the 1024 MiB reserve hold") is a floor question, and Phase 4's single window-wide
+    sampler file could not answer it per start.
 
     Only `card<N>` nodes are read.  `/sys/class/drm` also offers `renderD<N>`, which is the same GPU behind a render
     node and reports the same numbers, and a peak recorded twice under two names reads as two devices in the report's
     per-card columns.
     """
 
-    def __init__(self, pattern, interval=0.5, drm="/sys/class/drm", meminfo="/proc/meminfo"):
+    def __init__(self, pack, interval=0.5, drm="/sys/class/drm", meminfo="/proc/meminfo", proc="/proc"):
         super().__init__(daemon=True)
-        self.pattern, self.interval, self.stop, self.peak = pattern, interval, False, {}
-        self.meminfo = meminfo
+        self.pack, self.interval, self.stop, self.peak = str(pack), interval, False, {}
+        self.meminfo, self.proc = meminfo, proc
         self.cards = {}
         for card in sorted(os.listdir(drm)) if os.path.isdir(drm) else []:
             device = "%s/%s/device/" % (drm, card)
@@ -323,37 +325,57 @@ class Sample(threading.Thread):
                 continue
             self.cards[card] = (device, "discrete" if total > 20 * (1 << 20) else "apu", total)
 
-    def pids(self):
-        try:
-            done = subprocess.run(["pgrep", "-f", self.pattern], capture_output=True, text=True)
-            return done.stdout.split()
-        except OSError:
-            return []
+    def engine_rss(self):
+        """RSS of the process holding this run's pack, or nothing if no such process is visible.
+
+        Read from `/proc` with the same table the engine gate uses, so the sampler and the gate cannot disagree about
+        which process is the engine - and so a machine where the read fails yields a missing figure, which the report
+        prints as `n/a`, rather than a zero that looks like a very efficient engine.
+        """
+        table = processes(self.proc)
+        if table is None:
+            return None
+        best = None
+        for p in table:
+            if self.pack not in p["argv"] or "--pack" not in p["argv"]:
+                continue
+            try:
+                kb = int(open("%s/%d/status" % (self.proc, p["pid"])).read().split("VmRSS:")[1].split()[0])
+            except (OSError, IndexError, ValueError):
+                continue
+            best = kb if best is None else max(best, kb)
+        return best / 1048576 if best is not None else None
+
+    def measure(self):
+        """One reading: per-card VRAM used and free, GTT, MemAvailable, GPUReclaim, engine RSS."""
+        got = {}
+        for card, (device, kind, total) in self.cards.items():
+            try:
+                used = int(open(device + "mem_info_vram_used").read())
+                gtt = int(open(device + "mem_info_gtt_used").read())
+            except (OSError, ValueError):
+                continue
+            got["%s:%s:vram_used_gib" % (card, kind)] = used / 1073741824
+            got["%s:%s:vram_free_mib" % (card, kind)] = (total - used) / 1048576
+            got["%s:%s:gtt_gib" % (card, kind)] = gtt / 1073741824
+        got.update(meminfo_gib(self.meminfo))
+        rss = self.engine_rss()
+        if rss is not None:
+            got["engine_rss_gib"] = rss
+        return got
+
+    def observe(self):
+        """Fold one reading into the peaks: floors for free VRAM and MemAvailable, ceilings for everything else."""
+        for key, value in self.measure().items():
+            if key.endswith("vram_free_mib") or key == "memavailable_gib":
+                self.peak[key] = min(self.peak.get(key, 1e9), value)
+            else:
+                self.peak[key] = max(self.peak.get(key, 0), value)
+        return self.peak
 
     def run(self):
         while not self.stop:
-            got = {}
-            for card, (device, kind, total) in self.cards.items():
-                try:
-                    used = int(open(device + "mem_info_vram_used").read())
-                    gtt = int(open(device + "mem_info_gtt_used").read())
-                except (OSError, ValueError):
-                    continue
-                got["%s:%s:vram_used_gib" % (card, kind)] = used / 1073741824
-                got["%s:%s:vram_free_mib" % (card, kind)] = (total - used) / 1048576
-                got["%s:%s:gtt_gib" % (card, kind)] = gtt / 1073741824
-            got.update(meminfo_gib(self.meminfo))
-            for pid in self.pids():
-                try:
-                    rss = int(open("/proc/%s/status" % pid).read().split("VmRSS:")[1].split()[0]) / 1048576
-                    got["engine_rss_gib"] = max(got.get("engine_rss_gib", 0), rss)
-                except (OSError, IndexError, ValueError):
-                    pass
-            for key, value in got.items():
-                if key.endswith("vram_free_mib") or key == "memavailable_gib":
-                    self.peak[key] = min(self.peak.get(key, 1e9), value)
-                else:
-                    self.peak[key] = max(self.peak.get(key, 0), value)
+            self.observe()
             time.sleep(self.interval)
         return self.peak
 
@@ -537,7 +559,7 @@ def run_start(args):
     started = time.time()
     front = subprocess.Popen(front_cmd + ["--api-key", key], cwd=str(tree), stdout=log, stderr=subprocess.STDOUT,
                              env=dict(os.environ, MAYA_NO_OPEN="1"), start_new_session=True)
-    sampler = Sample("--pack %s" % pack)
+    sampler = Sample(pack, proc=args.proc)
     sampler.start()
     summary = {"arm": args.arm, "start_index": args.start_index,
                "role": "primary" if args.start_index <= args.expect_starts else "diagnostic",

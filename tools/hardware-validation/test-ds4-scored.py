@@ -421,6 +421,43 @@ class Sampler(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(module_runner.meminfo_gib(str(Path(tmp) / "absent")), {})
 
+    @staticmethod
+    def fake_proc(tmp, pid, argv, rss_kb):
+        d = Path(tmp) / "proc" / str(pid)
+        d.mkdir(parents=True)
+        (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+        (d / "status").write_text("VmRSS:\t%d kB\nPPid:\t1\n" % rss_kb)
+        return d.parent
+
+    def test_engine_rss_is_the_process_holding_the_pack(self):
+        """The first version asked `pgrep -f "--pack <path>"`, which reads as an option to pgrep: it found no process,
+        and the start recorded no engine RSS while its VRAM figures went on looking healthy.  A missing figure is a
+        missing figure - the sampler has to find the engine the way the gate does."""
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = self.fake_proc(tmp, 4242, ["maya-ds4", "--serve", "--pack", "/models/pack"], 8 * 1048576)
+            self.fake_proc(tmp, 4243, ["python3", "serve/server.py", "--engine", "maya", "--config", "c.json"], 512)
+            empty = str(Path(tmp) / "nothing")
+            sampler = module_runner.Sample("/models/pack", drm=empty, meminfo=empty, proc=str(proc))
+            self.assertAlmostEqual(sampler.engine_rss(), 8.0, places=6)
+            other = module_runner.Sample("/models/other-pack", drm=empty, meminfo=empty, proc=str(proc))
+            self.assertIsNone(other.engine_rss(), "an engine holding a different pack is not this run's memory")
+
+    def test_free_memory_folds_as_a_floor_and_use_as_a_ceiling(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = str(Path(tmp) / "nothing")
+            sampler = module_runner.Sample("/models/pack", drm=empty, meminfo=empty, proc=empty)
+            readings = [{"card1:discrete:vram_free_mib": 900.0, "card1:discrete:gtt_gib": 40.0,
+                         "engine_rss_gib": 60.0, "memavailable_gib": 30.0},
+                        {"card1:discrete:vram_free_mib": 700.0, "card1:discrete:gtt_gib": 91.0,
+                         "engine_rss_gib": 80.0, "memavailable_gib": 22.0}]
+            for reading in readings:
+                sampler.measure = lambda reading=reading: reading
+                sampler.observe()
+            self.assertEqual(sampler.peak["card1:discrete:vram_free_mib"], 700.0)   # the reserve is a floor question
+            self.assertEqual(sampler.peak["memavailable_gib"], 22.0)
+            self.assertEqual(sampler.peak["card1:discrete:gtt_gib"], 91.0)
+            self.assertEqual(sampler.peak["engine_rss_gib"], 80.0)
+
     def test_one_gpu_gives_one_card_entry(self):
         """renderD128 is card1 behind a render node and reports the same numbers: sampling both turns one GPU into two
         columns in the report's memory table."""
