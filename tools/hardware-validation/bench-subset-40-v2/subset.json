@@ -6,7 +6,7 @@
   "instruction": 9,
   "reasoning": 11
  },
- "created": "2026-12-17 14:48:24",
+ "created": "2026-12-17 17:57:44",
  "ids": [
   "code-a01",
   "code-a04",
@@ -69,5 +69,5 @@
  "seed": 20261215,
  "source_corpus": "bench-corpus",
  "source_manifest": "502f1313ecbb646e35746ce9edec8f19b3c36b0a27313678c0f258639cefb5d2",
- "subset_manifest": "3262792173feb340d7930e505e05ec2b4063f356e0eeb2dca9eda7484f41ff9a"
+ "subset_manifest": "8d1d0315124198f6a6ae146944733fb6389a00be2a9fb079fc493d5a73994d1f"
 }

@@ -140,7 +140,7 @@ scorer that always passes or always fails cannot survive into the run.  Coding i
 * Speed and cost are reported per arm from the engine's own DONE fields and phases, never mixed into accuracy.
 
 
-## Budget revision - `scored-2-subset` (2026-12-17 14:48:24)
+## Budget revision - `scored-2-subset` (2026-12-17 17:57:44)
 
 Prompts, ids, categories, gold answers and checkers here are the bytes of `scored-1-subset` (manifest `f22f24e444b643e8…`), byte for byte; the only field any item line differs in is `max_tokens`, and `manifest.json` declares that in `budget_overrides`.  Everything above still holds, including how an item is asked and graded.
 
@@ -149,4 +149,4 @@ Prompts, ids, categories, gold answers and checkers here are the bytes of `score
 | reasoning | 384 | 768 |
 | extraction | 128 | 256 |
 
-Preflight on rig-01 (2026-12-17, both arms, thinking off): extraction ext-17 exhausted 128 tokens on Maya-XS, and reasoning rsn-39 and rsn-40 exhausted 384, so those two categories double.  Coding (longest finished answer 347 tokens) and instruction (32) finished inside their frozen budgets and keep them.  Rule: double any category whose items hit the cap on either arm.
+Preflight on the rig (2026-12-17, both arms, thinking off): extraction ext-17 exhausted 128 tokens on Maya-XS, and reasoning rsn-39 and rsn-40 exhausted 384, so those two categories double.  Coding (longest finished answer 347 tokens) and instruction (32) finished inside their frozen budgets and keep them.  Rule: double any category whose items hit the cap on either arm.
