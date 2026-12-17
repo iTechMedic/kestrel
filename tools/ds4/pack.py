@@ -240,7 +240,10 @@ def check_k_map(model: pathlib.Path, st: SafeTensors) -> int | None:
 
     def want(name: str):
         if name.startswith("mtp."):
-            return km.get("mtp_bits") if ".ffn.experts." in name else km.get("head_bits")
+            # (the drafter is one block at mtp_bits, its attention and shared experts included: measured on the pack
+            #  this map was written for, 1198 of its 1198 trellis matrices are K 4 = mtp_bits.  head_bits is the output
+            #  head's, and the first layer's head matrices - see the L == "0" branch below)
+            return km.get("mtp_bits")
         if name.startswith("head."):
             return km.get("head_bits")
         parts = name.split(".")

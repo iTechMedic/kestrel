@@ -88,12 +88,25 @@ class KMap(unittest.TestCase):
                 ks[f"mtp.{layer}.{matrix}.trellis"] = 4
             for matrix in ("ffn.shared_experts.w1", "ffn.shared_experts.w2", "attn.wq_a",
                            "attn.wo_a.slice.0", "main_proj"):
-                ks[f"mtp.{layer}.{matrix}.trellis"] = 6
+                ks[f"mtp.{layer}.{matrix}.trellis"] = 4
         self.assertEqual(self.check(km, ks), len(ks) - 3)
         for name in ("mtp.0.ffn.experts.0.w1.trellis", "mtp.1.attn.wq_a.trellis",
                      "layers.0.attn.wkv.trellis", "layers.1.attn.wq_a.trellis"):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 self.check(km, {**ks, name: ks[name] - 1})
+
+    def test_the_drafter_is_one_block_as_the_map_declares(self):
+        """The 1214 EXL3 pack as it sits on the disk: every one of the drafter's 1198 trellis matrices is at
+        mtp_bits, its attention and shared experts included.  head_bits is the output head's (and the first layer's
+        head matrices) - a drafter read at head_bits disagrees with its own map, and stops the pack."""
+        km = {**K_MAP, "attn_default": 5, "mtp_bits": 4, "head_bits": 6}
+        ks = {"mtp.0.attn.wkv.trellis": 4, "mtp.0.attn.wo_a.slice.3.trellis": 4,
+              "mtp.0.ffn.shared_experts.w1.trellis": 4, "mtp.0.ffn.experts.3.w2.trellis": 4,
+              "mtp.1.main_proj.trellis": 4, "head.trellis": 6}
+        self.assertEqual(self.check(km, ks), len(ks))
+        with self.assertRaises(SystemExit) as e:  # (the reading the pack's own bytes refute)
+            self.check(km, {**ks, "mtp.0.attn.wo_a.slice.3.trellis": 6})
+        self.assertIn("mtp.0.attn.wo_a.slice.3.trellis: K 6, the map 4", str(e.exception))
 
     def test_numeric_shared_override(self):
         km = {**K_MAP, "shared_overrides": {"0": 5}}
