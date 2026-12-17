@@ -95,18 +95,31 @@ class KMap(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(SystemExit):
                 self.check(km, {**ks, name: ks[name] - 1})
 
-    def test_the_drafter_is_one_block_as_the_map_declares(self):
-        """The 1214 EXL3 pack as it sits on the disk: every one of the drafter's 1198 trellis matrices is at
-        mtp_bits, its attention and shared experts included.  head_bits is the output head's (and the first layer's
-        head matrices) - a drafter read at head_bits disagrees with its own map, and stops the pack."""
+    def test_the_1214_exl3_drafter_is_one_width_end_to_end(self):
+        """The 1214 EXL3 pack as it sits on the disk (exl3 1.6.7): all 1198 of the drafter's trellis matrices -
+        attention, shared experts and main_proj included - are K 4 = mtp_bits, with head_bits only on the output
+        head.  Reading the drafter as head_bits, as this check used to, stopped a pack that matches its own map."""
         km = {**K_MAP, "attn_default": 5, "mtp_bits": 4, "head_bits": 6}
         ks = {"mtp.0.attn.wkv.trellis": 4, "mtp.0.attn.wo_a.slice.3.trellis": 4,
               "mtp.0.ffn.shared_experts.w1.trellis": 4, "mtp.0.ffn.experts.3.w2.trellis": 4,
               "mtp.1.main_proj.trellis": 4, "head.trellis": 6}
         self.assertEqual(self.check(km, ks), len(ks))
-        with self.assertRaises(SystemExit) as e:  # (the reading the pack's own bytes refute)
-            self.check(km, {**ks, "mtp.0.attn.wo_a.slice.3.trellis": 6})
-        self.assertIn("mtp.0.attn.wo_a.slice.3.trellis: K 6, the map 4", str(e.exception))
+
+    def test_the_1017_exl3_drafter_keeps_head_bits_on_its_attention(self):
+        """The other EXL3 quant on this box (the 1017 at 2.25 bpw, exl3 1.6.5), measured on its own headers: the
+        drafter's 1152 routed-expert matrices are K 2 = mtp_bits and its 45 attention and shared-expert matrices are
+        K 6 = head_bits.  The drafter is not one number, so a pack shaped like that has to pack - and a matrix at a
+        width the map never mentions still stops, naming both widths."""
+        km = {**K_MAP, "mtp_bits": 2, "head_bits": 6}
+        ks = {f"mtp.{l}.ffn.experts.{e}.w1.trellis": 2 for l in (0, 1) for e in range(3)}
+        ks |= {f"mtp.{l}.attn.{m}.trellis": 6 for l in (0, 1) for m in ("wq_a", "wq_b", "wkv", "wo_b")}
+        ks |= {f"mtp.{l}.attn.wo_a.slice.{s}.trellis": 6 for l in (0, 1) for s in range(8)}
+        ks |= {"mtp.0.ffn.shared_experts.w1.trellis": 6, "head.trellis": 6}
+        self.assertEqual(self.check(km, ks), len(ks))
+        with self.assertRaises(SystemExit) as e:
+            self.check(km, {**ks, "mtp.1.attn.wo_b.trellis": 3})
+        self.assertIn("mtp.1.attn.wo_b.trellis: K 3, the map 2/6", str(e.exception))
+        # (and that pack carries no exl3_k_map.json at all, so none of this is checked there - test_no_map)
 
     def test_numeric_shared_override(self):
         km = {**K_MAP, "shared_overrides": {"0": 5}}

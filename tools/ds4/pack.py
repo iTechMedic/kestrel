@@ -239,11 +239,15 @@ def check_k_map(model: pathlib.Path, st: SafeTensors) -> int | None:
                          (path, km.get("codebook"), km.get("mul1_multiplier"), MUL1))
 
     def want(name: str):
+        """the K the map allows for this matrix: one width, several where the map leaves the shape open (the drafter),
+        None where the map says nothing about it."""
         if name.startswith("mtp."):
-            # (the drafter is one block at mtp_bits, its attention and shared experts included: measured on the pack
-            #  this map was written for, 1198 of its 1198 trellis matrices are K 4 = mtp_bits.  head_bits is the output
-            #  head's, and the first layer's head matrices - see the L == "0" branch below)
-            return km.get("mtp_bits")
+            # (the drafter is the one region whose width the map does not pin to a kind, and the two EXL3 quants here
+            #  resolve it differently - measured on their own headers: exl3 1.6.5 (1017 at 2.25 bpw) puts mtp_bits on
+            #  the drafter's 1152 routed-expert matrices and head_bits on its 45 attention and shared-expert matrices;
+            #  exl3 1.6.7 (1214 at 2.9 bpw) puts mtp_bits on all 1198 of them.  So a drafter matrix is held to any
+            #  width the map declares for that region, and a matrix at a width the map never mentions still stops.)
+            return {int(km[m]) for m in ("mtp_bits", "head_bits") if km.get(m) is not None} or None
         if name.startswith("head."):
             return km.get("head_bits")
         parts = name.split(".")
@@ -269,12 +273,13 @@ def check_k_map(model: pathlib.Path, st: SafeTensors) -> int | None:
     for name, (_, _, shape, _, _) in st.t.items():
         if not name.endswith(".trellis"):
             continue
-        w = want(name)
-        if w is None:
+        allowed = want(name)
+        if allowed is None:
             continue
         n += 1
-        if shape[-1] // 16 != int(w):
-            bad.append("%s: K %d, the map %d" % (name, shape[-1] // 16, int(w)))
+        allowed = {int(x) for x in (allowed if isinstance(allowed, (set, frozenset, tuple, list)) else (allowed,))}
+        if shape[-1] // 16 not in allowed:
+            bad.append("%s: K %d, the map %s" % (name, shape[-1] // 16, "/".join(str(x) for x in sorted(allowed))))
     if bad:
         raise SystemExit("%s disagrees with the tensors:\n  %s" % (path, "\n  ".join(bad[:20])))
     return n
