@@ -13,7 +13,7 @@ Nothing here is a claim about model quality unless it is marked as observed text
 
 | | |
 |---|---|
-| integration tree | `integrate/upstream-f8cbd3e0` @ `42887032` while the runs ran; `7d04a3a959` (the §5 rule) and this document sit on top of it, unpushed |
+| integration tree | `integrate/upstream-f8cbd3e0` @ `42887032` while the runs ran; `7d04a3a959` and its narrowing `209dd152` (both §5) and this document sit on top of it, unpushed |
 | engine binary | `rig-01:~/kestrel-build-f8cbd3e0-hip/maya-ds4`, sha256 `5ac524d2c4ca3a892dfdf803dd1ebeae22335195c671e78761b8943d15de202b`, `maya-ds4 1.2.19 (build 3a69cebd6fe5-dirty)`, linked 12-17 10:57:39 |
 | what that build is from | `~/kestrel-src-f8cbd3e0` checked out at `3a69cebd` (an ancestor of HEAD, upstream v1.2.19 `f8cbd3e0` plus the D1 masked-seq read) with `maya.py` replaced by the integration HEAD's copy: its sha256 starts `03e4d6617a1ba9b6`, equal to this worktree's `maya.py` at `42887032`.  "-dirty" in the version string is that replaced file. |
 | is it Phase 2's binary | no.  Phase 2 ran `be9506ddfacbd7efdcd8c81ce28aca24a7baebeb189874f7a29a68448d6595d6`.  The two were never compared byte for byte (different link, no `build-hip/maya-ds4` snapshot kept), so §7's control is the only statement this session can make about the rebuild. |
@@ -110,26 +110,39 @@ shards, headers only:
 
 | installed quant | `exl3_k_map.json` | `mtp_bits` | measured K of every `mtp.*` trellis matrix | does the rule run |
 |---|---|---|---|---|
-| `DeepSeek-V4.1-Flash-1017-EXL3-2.25bpw` | absent | (config: 2) | `{2: 1152, 6: 45, 4: 1}` - experts at `mtp_bits`, its 45 attention and shared-expert matrices at `head_bits`, one `main_proj` at 4 | no: `check_k_map` returns `None` over the real folder |
+| `DeepSeek-V4.1-Flash-1017-EXL3-2.25bpw` | absent | (config: 2) | `{2: 1152, 6: 45, 4: 1}` - 1152 expert matrices at 2 (the width a map of that layout would name `mtp_bits`), 36 attention and 9 shared-expert matrices at 6, one `main_proj` at 4 | no: `check_k_map` returns `None` over the real folder |
 | `DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw` | present, `mtp_bits` 4, `head_bits` 6 | 4 | `{4: 1198}` - every drafter matrix, attention and shared experts included | yes: 47,891 matrices, no mismatch |
 | `EXL3-sc_2.10bpw` | absent | - | no `mtp.*` trellis matrix in its 12 shards | no |
 | `EXL3-sc_2.60bpw` | absent | - | no `mtp.*` trellis matrix in its 15 shards | no |
 
-Two conclusions, and they are why `b1b07030` had to be narrowed:
+Three conclusions, and they are why `b1b07030` had to be narrowed, and why `7d04a3a9` was narrowed in turn:
 
 * **backward compatibility holds, by construction and by measurement**: the 1017 pack ships no k_map, so the
   check is not reached there - `check_k_map` returned `None` reading the real headers, not just in a fixture.
 * **the blanket "the drafter is one block at `mtp_bits`" was wrong as a general rule, but not dangerous as a
-  missed check**: the 1017's own headers show a drafter whose width is *not* one number (2 on the routed
-  experts, 6 on its attention/shared-expert matrices).  Had that pack ever shipped a k_map with
-  `mtp_bits` 2/`head_bits` 6, `b1b07030` would have failed 45 legitimate matrices.  Conversely, holding a
-  drafter matrix to "either declared width" (what `7d04a3a959` does) accepts the 1017 shape and the 1214 shape
-  and still stops a matrix at an undeclared width.  Tests: the 1214 pack end to end, the measured 1017 shape
-  as a fixture, a mixed-precision drafter, and an out-of-set width; 33 tests pass locally and in the rig's venv.
-* the real gap is in the manifest, not in this code: `exl3_k_map.json` has no field describing the drafter's
-  non-expert matrices, so a packer cannot state that region's width and a checker cannot enforce one.  The 1214
-  map says `mtp_bits` 4 / `head_bits` 6 and its drafter is uniformly 4; the 1017's drafter mixes 2 and 6 with no
-  field at all.  Raised as a format question for the publisher, not fixed here.
+  missed check**: the 1017's own headers show a drafter whose width is *not* one number (2 on the routed experts,
+  6 on its 36 attention and 9 shared-expert matrices).  Had that pack ever shipped a k_map with `mtp_bits`
+  2/`head_bits` 6, `b1b07030` would have failed 45 legitimate matrices.
+* **"either declared width" (what `7d04a3a9` shipped) was too loose, and the headers say by how much**: it let any
+  of the drafter's 1198 matrices sit at `mtp_bits` *or* `head_bits`, so an expert matrix at 6 - a width that
+  belongs to the drafter's attention in the other layout - passed.  `mtp_bits` names one kind, measured in both
+  packs: `mtp.<l>.ffn.experts.*` is at that width 1152 times of 1152 in the 1214 (K 4) and 1152 of 1152 in the
+  1017's layout (K 2).  `209dd152` therefore holds those 1152 - 96 % of the drafter, its whole expert lane - to
+  `mtp_bits` exactly, and keeps a relaxation only where the measurement asks for one, per kind: attention takes
+  `mtp_bits`, `attn_default` or `head_bits`; shared experts take `mtp_bits` or any width the map's `shared` field
+  declares.  `mtp.<l>.main_proj` (K 4 in both packs, in drafters holding 2 and 6 around it) is left unchecked: no
+  field of either map describes it, so it is exempted by name and pinned by a test instead of being held to a
+  neighbour's width.  Re-measured against real bytes: 1197 of the 1214 drafter's 1198 matrices are checked and
+  none mismatches; the pack-wide count of 47,891 is unchanged.  37 tests in `tools/test_ds4_pack.py` pass - the
+  two layouts pinned as positives, a 1017-shaped map that must still pack (expert lane strict there too), an expert
+  at 6, 5 or 3, an attention and a shared matrix at a width only the base routed experts may take, and the
+  `main_proj` exemption.
+* the real gap is in the manifest, not in this code, and the narrowing bounds it exactly: `exl3_k_map.json` has no
+  field describing the drafter's non-expert matrices, so a packer cannot state that region's width and a checker
+  cannot enforce one.  45 of the drafter's 1198 matrices (36 attention, 9 shared) are held only to "a width of
+  their own kind", and `main_proj` cannot be checked at all.  The 1214 map says `mtp_bits` 4 / `head_bits` 6 and
+  its drafter is uniformly 4; the 1017's drafter mixes 2, 6 and 4 with no field at all.  Raised as a format
+  question for the publisher, not fixed here.
 
 ## 6. Three starts, and two controls, measured
 
@@ -157,12 +170,22 @@ are the harness's own 0.5 s sampler over `mem_info_*` and `/proc/meminfo`.
   GGUF's pool is not full and still covers everything, because the GGUF leaves ~0 GB over: `the experts VRAM
   leaves over (~0.0 GB)`.  The 2.9 bpw line is `the experts VRAM leaves over (~86.6 GB) are read in place from
   the model's files (--mmap-experts on) (28.3 GB of RAM free to keep them: the most-routed 14.0 GB read ahead)`.
-* The 1024 MiB reserve is **not met in either quant**, and the EXL3 is not the worse of the two: its lowest
-  observed free VRAM is 729 MiB (run1), the GGUF's is 765 MiB (Phase 2 run7), both from `WARNING - CUDA0: N MiB
-  free, short of the 1024 MiB reserve`.  With `--vram-experts 0.7` the EXL3 keeps 5710 MiB free at load and
-  raises no warning at all, so the violation tracks how full CUDA0's VRAM is packed at 65536 context, not the
-  quant.  `MAYA_DS4_LATE_FILE=none` pins the reserve for the run, which is why these starts cannot show the
-  self-correcting behaviour production converges to over starts.
+* The 1024 MiB reserve is **not met in either quant**, and the EXL3 is not the worse of the two: on the engine's
+  own account its lowest free VRAM is 729 MiB (run1), the GGUF's is 765 MiB (Phase 2 run7), both from
+  `WARNING - CUDA0: N MiB free, short of the 1024 MiB reserve`.  With `--vram-experts 0.7` the EXL3 keeps 5710 MiB
+  free at load and raises no warning at all, so the violation tracks how full CUDA0's VRAM is packed at 65536
+  context, not the quant.  `MAYA_DS4_LATE_FILE=none` pins the reserve for the run, which is why these starts
+  cannot show the self-correcting behaviour production converges to over starts.
+* The two figures this phase quoted for the tightest moment - 729 MiB and 593 MiB - are two instruments on the
+  **same start**, and they agree: the engine's warnings are taken at its own checkpoints (run1: 952, 825, 729;
+  runs 2 and 3: 952, 860, 764), while the external sampler (`~/ds4-1214-exl3/resources.log`, 58 samples over
+  11:09:15-11:28:13, `mem_info_vram_used` against `mem_info_vram_total` = 32624 MiB) saw 32031 MiB in use at
+  11:14:31 and 11:14:51 - **593 MiB free, inside run1** - and 31980 MiB (644 free) at 11:17:11 (run2) and 11:19:52
+  (run3).  `validate.py`'s own in-run sampler agrees to 1 MiB (peak 31.28 GiB = 32030 MiB → 594 free).  So 729 is
+  the worst the engine admitted and 593 the worst a sample caught between its checkpoints; the ordering across
+  starts is the same in both.  The sampler writes one file for the whole window, not one per start, so the
+  attribution above is by timestamp.  The reserve conclusion is unchanged and slightly worse than the 729 figure
+  suggests.
 * DSpark drafted in all of them (`--dspark on`): acceptance 699/1110 (63.0 %), 693/1097 (63.2 %), 684/1025
   (66.7 %) tokens kept for the 2.9 bpw starts, 655/1020 (64.2 %) for Phase 2's run7, 715/1133 (63.1 %) for the
   0.7 control.  Same drafter, same acceptance rate, different speed (§7).
@@ -228,14 +251,53 @@ prefill tokens/s, `d` decode tokens/s, `N>M` is prompt tokens over completion to
   five starts that day (down to 13.02 GiB at run5).  Swap is 0 on this rig in both phases; the journal holds no
   oom-kill and no "out of memory" line in the run window; nothing was killed.
 * After everything stopped, with no process above 0.03 GiB RSS, no tmpfs in use, slab at 0.69 GiB, hugetlb 0,
-  `mem_info_vram_used` back to 0.05 GiB, `mem_info_gtt_used` to 0.01 GiB on both cards and nothing holding
-  `/dev/kfd`, `free` still reports ~87 GiB used and `MemAvailable` 30.0 GiB of 125.0.  The charge is visible as
-  `/proc/meminfo`'s **`GPUReclaim` at 203.0 GiB** - larger than `MemTotal`, because the APU's aperture maps the
-  same model pages the discrete card's runs touched.  That is the very quantity the engine's UMA protection
-  reads (`GPUReclaim` + `mem_info_gtt_used`), and the sampler saw its peak rise across starts in *both* quants:
-  189.87 - 233.82 GiB over Phase 2's eight GGUF starts, 190.76 - 194.96 GiB here (201.15 on the 0.7 control).
-  So the memory the next start budgets against is already spoken for, in either route.  Clearing it
-  (`drop_caches`, or a reboot) was not tested: both are machine changes and out of this phase's scope.
+  `mem_info_vram_used` back to 0.05 GiB, `mem_info_gtt_used` to 0.01-0.03 GiB on both cards and nothing holding
+  `/dev/kfd`, `free` still reports ~87 GiB used and `MemAvailable` 29.87 GiB of 125.00.  The charge is visible as
+  `/proc/meminfo`'s **`GPUReclaim` at 202.99 GiB**, and the sampler saw its peak rise across starts in *both*
+  quants: 189.87 - 233.82 GiB over Phase 2's eight GGUF starts, 190.76 - 194.96 GiB here (201.15 on the 0.7
+  control).  What that number is worth is settled by `src/ds4/ds4_model.cu:410-433`, which already says the
+  counter "can read above the RAM itself - 346 GB on a 125 GB PC": the engine credits GPUReclaim as free **only up
+  to** `MemTotal - MemAvailable - held - mem_info_gtt_used`, where `held` is AnonPages + Shmem + SUnreclaim +
+  KernelStack + PageTables + Unevictable + Percpu + VmallocUsed + Zswap + reserved huge pages (the ZFS ARC credit
+  is 0 here, the rig has no ZFS), and the GTT the cards hold right now is subtracted because it is live, not pool.
+* The allowance, measured on the idle box: MemTotal 125.00 GiB, MemAvailable 29.87, held 0.49, gtt_used 0.028 →
+  room 94.63 GiB, credit `min(202.99, 94.63 - 0.028)` = **94.59 GiB**, so the engine reads 124.46 GiB = 133.6 GB
+  available.  Every start says so on the line where it decides the helper's placement:
+
+  | start | engine's `RAM available` at the helper decision | sampler's lowest `MemAvailable` | `GPUReclaim` peak |
+  |---|---|---|---|
+  | Phase 2 GGUF run1 (first after boot) | 133.3 GB | 114.83 GiB | 189.87 GiB |
+  | Phase 2 GGUF runs 2-7 | 133.0 GB | 13.02 - 30.81 GiB | 205.70 - 212.10 GiB |
+  | Phase 2 GGUF run8 | 133.0 GB | 37.30 GiB | 233.82 GiB |
+  | EXL3 run1 (first after the 09:30 reboot) | 129.9 GB | 113.71 GiB | 190.76 GiB |
+  | EXL3 runs 2 and 3 | 133.3 GB | 25.62, 25.63 GiB | 190.84, 194.96 GiB |
+  | EXL3 with `--vram-experts 0.7` | 133.3 GB | 25.00 GiB | 201.15 GiB |
+  | GGUF on the rebuilt binary | 133.4 GB | 29.80 GiB | 202.99 GiB |
+
+  The credit lands on the same figure in all twelve starts, whatever `MemAvailable` fell to and whatever the
+  counter rose to: run2 (counter 205.70) and run8 (233.82) both report 133.0 GB.  The charge the start then makes
+  against it is printed too - pool 100.0 GB + 21 MB pinned + the warm cap (14.0 EXL3, 0.0 GGUF) + 9 GB margin,
+  leaving `RAM available 128.0-128.3 GB`, and with the pool filled 36.3 GB left on the GGUF (91.1 GB in) or 28.3 GB
+  on the EXL3 (its pool reserved at the full 100.0).  So this document's first draft had it backwards: the memory
+  the next start budgets against is **not** already spoken for - the engine's credit is what makes a second start
+  see the machine whole, and turning it off (`DS4_GPU_RECLAIM=0`) is what used to leave ~20 GB and no read-ahead.
+* Three different things were running together there, and they classify differently:
+  - **reclaimable caching, by design**: the GPU driver's page pool of freed system-domain pages.  The kernel's
+    shrinker takes it under pressure and the next GPU allocation reuses it; `MemAvailable` simply declines to
+    count it.  Not a leak, and the engine already compensates.
+  - **an accounting anomaly**: 202.99 GiB is 1.62x `MemTotal`, so it cannot be bytes of RAM.  With MemFree 18.28
+    GiB the box has 106.72 GiB occupied and only 20.33 GiB accounted (Cached 19.51 + Slab 0.69 + AnonPages 0.11 +
+    Shmem 0.016), leaving **~86.4 GiB** of real unaccounted footprint - one helper pool's worth (the last start's
+    GTT peak was 85.04-93.31 GiB), not the sum of every start's.  [inference] both cards' TTM pools count the same
+    system pages, once each: 2 x 93.31 = 186.6 GiB, within 8 % of the counter.  Nothing in this document reads
+    that counter as a byte count any more, and §12's blocker list no longer does either.
+  - **demonstrated retention, with a real victim**: `MemAvailable`'s floor went from 114.83 GiB (Phase 2 run1) to
+    13.02-29.80 GiB in every later start and is 29.87 GiB now with nothing running, on a rig with `SwapTotal` 0
+    and page cache down to 19.51 GiB.  That is eviction-under-pressure, not exhaustion - but anyone else on this
+    box sees ~90 GiB less headroom than the machine can give, and the page cache the pool squeezes is where the
+    EXL3 route's `--mmap-experts` expert reads are served from (§11).
+* Not tested, both being machine changes out of this phase's scope: trimming the pool at exit (or `drop_caches`),
+  and whether that cache squeeze is one reason §7's EXL3 prefill is slower.
 
 ## 9. Greedy reproducibility, and what this does not say about H4
 
@@ -297,7 +359,10 @@ Inferred, and labelled as such wherever it appears:
 * Measured alongside the slowdown, none of them shown to cause it: per-request expert-cache hit 89.2-95.8 %
   (means 93.9-94.4 %) against 100.0 % on every GGUF request; 85.4 % vs 100.0 % of the overflow routing resident;
   CPU lane 4.6-4.7 % vs 0.0 %; 1116 vs 2982 experts in CUDA0's VRAM;
-  the drafter quantised at 4 bits where the 1017 pack's drafter experts sit at 2.
+  the drafter quantised at 4 bits where the 1017 pack's drafter experts sit at 2; and the driver's page pool, which
+  by the end of the phase leaves `MemAvailable` at 29.87 GiB and page cache at 19.51 GiB of 125.00 on a swapless
+  box (§8) - the route that reads experts from files is the one that would feel a starved cache, and it is the
+  slower one.  None of that is shown to cause anything: no per-request fault or read counter was taken.
 * What would settle it, in order of cost: per-request I/O accounting for the engine pid (minor faults and read
   bytes) beside the same prompt; one run at a prompt length where a fixed cost cannot dominate (≥ 32 K tokens,
   so far untested at 65536 context with these short prompts); and the same prompt twice inside one start, which
@@ -320,14 +385,20 @@ Inferred, and labelled as such wherever it appears:
   1. §9: greedy output of the EXL3 route is not repeatable start to start, cause unknown.  Until it is
      explained, no release note may describe EXL3 greedy output as reproducible, and any parity test on this
      route has to be placement-and-start aware.
-  2. The 1024 MiB reserve is violated at 65536 in **both** quants (729 MiB EXL3, 765 MiB GGUF): the context stays
-     32768 in production until the learned late reserve is verified with `MAYA_DS4_LATE_FILE` un-frozen - the
-     same caveat Phase 2 ends on, now seen on a second quant.
-  3. `GPUReclaim` (203 GiB here) is not released when the engine exits and rises across starts in both quants,
-     and it is the quantity the engine's own UMA cap budgets against.  Repeated starts, or a second engine,
-     start from an already-spent budget.  Needs an owner: driver behaviour or our teardown.
-  4. `exl3_k_map.json` cannot state the drafter's non-expert widths (§5), so that region of a pack is unchecked
-     in both directions.  Format question for the publisher, raised here as a gap, not fixed in code.
+  2. The 1024 MiB reserve is violated at 65536 in **both** quants: 729 MiB free on the engine's own account (EXL3
+     run1) against 765 MiB for the GGUF, and as low as 593 MiB in the external sampler (§6).  The context stays
+     32768 in production until the learned late reserve is verified with `MAYA_DS4_LATE_FILE` un-frozen - the same
+     caveat Phase 2 ends on, now seen on a second quant.
+  3. `GPUReclaim` is **not** an engine blocker - this document's first draft mis-classified it, and §8 now does
+     the arithmetic.  The counter reads 1.62x `MemTotal`, the engine credits it only up to what `MemAvailable`
+     leaves out less what processes and the cards hold, and all twelve starts of both phases reported the same
+     133.0-133.4 GB available whatever the counter did.  What remains is operational, not correctness: the driver's
+     pool (~86 GiB of real footprint) is not trimmed at engine exit, so a co-tenant on this swapless rig sees
+     `MemAvailable` ~25-30 GiB with nothing running, and page cache is squeezed; and nobody should read that
+     counter as bytes.  An owner is worth asking for the teardown nicety only.
+  4. `exl3_k_map.json` cannot state the drafter's non-expert widths (§5).  After `209dd152` the drafter's 1152
+     routed-expert matrices are strict, but 45 of its 1198 (attention, shared) can be held only to a width of their
+     own kind and `main_proj` to nothing at all.  Format question for the publisher; not fixable in this code.
   5. tokenizers 1.0.0 breaks the DS4 installer; the current answer is a venv-wide hold-back with five call sites
      unported (§10).
   6. Disk: this one pack costs 414.2 GB and leaves the rig with 187 GB free.  A second pack, or a clean re-download
@@ -337,10 +408,10 @@ Inferred, and labelled as such wherever it appears:
      offset 11202, last at 110353945).  Nothing here explains the difference - the only synced file, `maya.py`, is
      not compiled into the binary - and no two builds can currently be shown equivalent except by running them
      (which is what §7's control does for 6 prompts, warm).
-  8. Five commits sit unpushed on `integrate/upstream-f8cbd3e0` (`4e5973b3`, `b1b07030`, `42887032`,
-     `7d04a3a959`, this document); pushing was out of scope.  The first of them is a correctness fix in the
-     installer (a taken-over check file inheriting another file's verified digest), so it should not live only in
-     this worktree.
+  8. Seven commits sit unpushed on `integrate/upstream-f8cbd3e0` (`4e5973b3`, `b1b07030`, `42887032`,
+     `7d04a3a959`, `4fb1b44d`, `209dd152`, this document); pushing was out of scope.  The first of them is a
+     correctness fix in the installer (a taken-over check file inheriting another file's verified digest), so it
+     should not live only in this worktree.
   9. Carried over, unchanged by this phase: the GLM H1 (peer-hop silent corruption) and H4 (start-to-start greedy
      divergence) drafts are still with upstream.
 
@@ -366,9 +437,11 @@ VAL_D=~/ds4-1214-gguf-newexe VAL_CTX=65536 VAL_PORT=8231 python3 validate.py 1
   re-running it over the existing run directories writes new directories, it does not edit the evidence.
 * Per-start directories: `~/ds4-1214-exl3/run1..run3` (the three starts this document reports),
   `~/ds4-1214-exl3/ve07/run1` (`--vram-experts 0.7`), `~/ds4-1214-gguf-newexe/run1` (GGUF on the rebuilt binary,
-  six prompts).  Each holds `config.json` (the exact argv and env), `engine.log`, `result.json`, `resources.log`
-  and the run's own frozen slot directory.  `~/ds4-1214-exl3/production-before.txt` is the production state
-  captured before the first start, and `~/ds4-1214-exl3/maya-ds4.phase2-baseline` is Phase 2's engine binary,
-  kept so §12's comparison stays checkable.
+  six prompts).  Each holds `config.json` (the exact argv and env), `engine.log`, `server.log`, `result.json`,
+  `answers/`, `slots/`, `profile-this-run.bin` and `token-savings.json` - and **no** `resources.log`: the external
+  VRAM sampler of §6's 593 MiB wrote one window-wide file, `~/ds4-1214-exl3/resources.log`
+  (11:09:15-11:28:13, 58 samples), so its readings are attributed to a start by timestamp, not by directory.
+  `~/ds4-1214-exl3/production-before.txt` is the production state captured before the first start, and
+  `~/ds4-1214-exl3/maya-ds4.phase2-baseline` is Phase 2's engine binary, kept so §12's comparison stays checkable.
 * `MAYA_GLM_P2P=0` is exported in both `run.sh` and `phase4-extra.sh`: on this rig the peer mailbox path stays
   out, as it does in production (`docs/hardware-validation/PEER_PATH_DEFECT.md`).
