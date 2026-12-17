@@ -30,6 +30,7 @@ run with exit 2, because an arm that moved its own weights is no longer the arm 
 """
 
 import argparse
+import base64
 import hashlib
 import importlib.util
 import json
@@ -461,16 +462,24 @@ def is_truncated(finish, produced, max_tokens):
     return produced >= int(max_tokens) and (finish or "") not in ("stop", "eos", "end", "tool_calls")
 
 
-def ask_one(port, key, row, timeout=ITEM_TIMEOUT):
-    """One item over HTTP, timed at the client and read back with the engine's own figures."""
-    body = request_body(row["prompt"], row["max_tokens"])
+def chat(port, key, body, timeout=ITEM_TIMEOUT):
+    """One chat completion over HTTP, read as a stream: (answer, reasoning, finish, usage, timings, ttft,
+    ttft_reasoning, tool_calls, wall_s).  The corpus items and the functional prompts go through here, so the smoke
+    checks measure the same request path the accuracy figures come from.
+    """
     req = urllib.request.Request("http://127.0.0.1:%d/v1/chat/completions" % port,
                                  data=json.dumps(body).encode(),
                                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
     t0 = time.time()
     with urllib.request.urlopen(req, timeout=timeout) as response:
-        answer, reasoning, finish, usage, timings, ttft, ttft_reason, calls = read_stream(response)
-    wall = round(time.time() - t0, 2)
+        got = read_stream(response)
+    return got + (round(time.time() - t0, 2),)
+
+
+def ask_one(port, key, row, timeout=ITEM_TIMEOUT):
+    """One item over HTTP, timed at the client and read back with the engine's own figures."""
+    body = request_body(row["prompt"], row["max_tokens"])
+    answer, reasoning, finish, usage, timings, ttft, ttft_reason, calls, wall = chat(port, key, body, timeout)
     timings = timings or {}
     produced = int((usage or {}).get("completion_tokens") or timings.get("predicted_n") or 0)
     cached = int(((usage or {}).get("prompt_tokens_details") or {}).get("cached_tokens") or timings.get("cache_n") or 0)
@@ -481,6 +490,61 @@ def ask_one(port, key, row, timeout=ITEM_TIMEOUT):
             "decode_ms": timings.get("predicted_ms"), "ttft_s": ttft, "ttft_reasoning_s": ttft_reason,
             "wall_s": wall, "max_tokens": int(row["max_tokens"]),
             "truncated": is_truncated(finish, produced, row["max_tokens"])}
+
+
+# ------------------------------------------------------------------ the functional smoke
+def smoke_bodies(sidecar, pack):
+    """The seven Phase 2 functional prompts as request bodies, with the picture read from the pack under test.
+
+    The sidecar names the image file rather than carrying base64, so the checks stay reviewable text in the repo and
+    each arm is shown the copy that is really beside its own pack.  A prompt whose picture is not there comes back
+    `missing` and is asked by nothing: "the model described nothing" must not be reported as a vision result, so there
+    is no `missing.png` fallback of the kind validate.py used.
+
+    `ok` in a smoke row means the request completed.  Whether the answer *shows the capability* is judged by the report
+    against the sidecar's expectations, which the start copies beside its evidence: a check the harness grades itself
+    would be a check nobody can re-open.
+    """
+    spec = json.loads(Path(sidecar).read_text(encoding="utf-8"))
+    entries = []
+    for prompt in spec["prompts"]:
+        messages = json.loads(json.dumps(prompt["messages"]))        # a copy per body: the image goes into one part
+        missing = None
+        if prompt.get("image"):
+            path = Path(pack) / prompt["image"]["file"]
+            if not path.exists():
+                missing = "no %s in the pack this start was given (%s)" % (prompt["image"]["file"], pack)
+            else:
+                url = "data:%s;base64,%s" % (prompt["image"]["mime"], base64.b64encode(path.read_bytes()).decode())
+                for message in messages:
+                    parts = message["content"] if isinstance(message["content"], list) else []
+                    for part in parts:
+                        if part.get("type") == "image_url":
+                            part["image_url"]["url"] = url
+        body = {"model": "m", "temperature": 0, "top_p": 1.0, "max_tokens": int(prompt["max_tokens"]), "stream": True,
+                "chat_template_kwargs": {"enable_thinking": bool(prompt["enable_thinking"])}, "messages": messages}
+        if prompt.get("tools"):
+            body["tools"] = prompt["tools"]
+            body["tool_choice"] = prompt.get("tool_choice", "auto")
+        entries.append({"name": prompt["name"], "missing": missing, "body": body})
+    return spec, entries
+
+
+def ask_smoke(port, key, entry, timeout=ITEM_TIMEOUT):
+    name = entry["name"]
+    if entry["missing"]:
+        return {"name": name, "ok": False, "error": entry["missing"]}
+    try:
+        answer, reasoning, finish, usage, timings, ttft, ttft_reason, calls, wall = chat(port, key, entry["body"],
+                                                                                         timeout)
+    except (TimeoutError, RuntimeError, OSError, urllib.error.URLError) as e:
+        return {"name": name, "ok": False, "error": "%s: %s" % (type(e).__name__, str(e)[:300])}
+    timings = timings or {}
+    produced = int((usage or {}).get("completion_tokens") or timings.get("predicted_n") or 0)
+    return {"name": name, "ok": True, "answer": answer, "reasoning_chars": len(reasoning), "finish": finish,
+            "tool_calls": calls, "produced": produced, "prompt_tokens": int((usage or {}).get("prompt_tokens") or 0),
+            "ttft_s": ttft, "wall_s": wall, "max_tokens": int(entry["body"]["max_tokens"]),
+            "truncated": is_truncated(finish, produced, entry["body"]["max_tokens"])}
 
 
 # ------------------------------------------------------------------ one start
@@ -576,7 +640,8 @@ def run_start(args):
                "corpus": Path(args.corpus).name, "corpus_version": manifest["version"],
                "corpus_manifest": manifest["manifest_sha256"], "corpus_items": len(items),
                "preflight8": str(Path(args.preflight8).resolve()) if args.preflight8 else None,
-               "asked_ids": [row["id"] for row in chosen], "mutable_state": plan, "declared_env": declared}
+               "smoke": None, "asked_ids": [row["id"] for row in chosen], "mutable_state": plan,
+               "declared_env": declared}
 
     def stop_engine():
         if front.poll() is None:
@@ -624,6 +689,26 @@ def run_start(args):
                       % (asked, len(chosen), row["id"], rec["produced"], rec["wall_s"], rec["ttft_s"],
                          rec["timings"].get("prompt_per_second"), rec["timings"].get("predicted_per_second"),
                          rec["finish"] or "-", ", TRUNCATED" if rec["truncated"] else ""), flush=True)
+        if args.smoke:                                   # beside the graded items, never among them
+            try:
+                spec, entries = smoke_bodies(args.smoke, pack)
+                (out / "smoke-sidecar.json").write_text(Path(args.smoke).read_text(encoding="utf-8"),
+                                                        encoding="utf-8")
+                summary["smoke"] = {"version": spec["version"], "sidecar": Path(args.smoke).name,
+                                    "sidecar_sha256": sha256_file(args.smoke),
+                                    "prompts": [entry["name"] for entry in entries]}
+                with (out / "smoke.jsonl").open("a", encoding="utf-8") as sink:
+                    for entry in entries:
+                        rec = ask_smoke(args.port, key, entry)
+                        rec.update({"arm": args.arm, "start_index": args.start_index})
+                        sink.write(json.dumps(rec, ensure_ascii=True) + "\n")
+                        sink.flush()
+                        print("  smoke %s: %s%s%s" % (rec["name"], "ok" if rec["ok"] else "FAILED (%s)"
+                                                      % str(rec.get("error"))[:140],
+                                                      " tools=%d" % rec["tool_calls"] if rec.get("tool_calls") else "",
+                                                      " [truncated]" if rec.get("truncated") else ""), flush=True)
+            except (TimeoutError, RuntimeError, OSError, urllib.error.URLError) as e:
+                summary["smoke_error"] = "%s: %s" % (type(e).__name__, str(e)[:300])
     except Exception as e:
         failure = "%s: %s" % (type(e).__name__, str(e)[:400])
     finally:
@@ -684,6 +769,9 @@ def main(argv=None):
     ap.add_argument("--preflight8", default="", help="ask only the items this preflight sidecar names")
     ap.add_argument("--limit", type=int, default=0, help="ask only the first N items (a smoke, not evidence)")
     ap.add_argument("--expect-sha", default="", help="sha256 the running engine binary must have")
+    ap.add_argument("--smoke", default="", metavar="FILE",
+                    help="after the corpus items, ask this sidecar's functional prompts (vision, tool calling, "
+                         "multi-turn, thinking-on) and record them beside, never among, the graded answers")
     ap.add_argument("--ctx", type=int, default=32768)
     ap.add_argument("--port", type=int, required=True)
     ap.add_argument("--venv", default=str(Path.home() / "kestrel/.venv/bin/python3"),

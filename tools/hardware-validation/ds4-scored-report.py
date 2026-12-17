@@ -26,6 +26,7 @@ compared is what a user of the route gets: whether the answer passes the item's 
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import statistics
@@ -141,6 +142,71 @@ def load_runs(spec, items, scorer, run=None, expect_starts=3, rules_version=None
 
 
 # ------------------------------------------------------------------ the numbers
+def read_jsonl(path):
+    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def smoke_check(expect, row):
+    """(passed, why) for one functional prompt against its recorded answer.
+
+    The pass mark is the sidecar's, copied beside the evidence by the runner, so the standard is re-openable after the
+    fact and was not set by whichever tool prints the table.  A missing expectation is not a pass: it is `None`, which
+    renders as `?`, because "nobody recorded what this had to show" is not the same as "it showed it".
+    """
+    if not row.get("ok", True):
+        return False, str(row.get("error") or "the request did not complete")
+    if expect is None:
+        return None, "no sidecar beside this start: nothing was asked to be shown"
+    answer = row.get("answer") or ""
+    for rule in expect:
+        kind = rule.get("kind")
+        if kind == "tool_calls":
+            if int(row.get("tool_calls") or 0) < int(rule["min"]):
+                return False, "%d tool call(s), wanted %s" % (int(row.get("tool_calls") or 0), rule["min"])
+        elif kind == "contains_any":
+            if not any(needle.lower() in answer.lower() for needle in rule["any"]):
+                return False, "no %s in the answer" % "/".join(rule["any"])
+        elif kind == "min_chars":
+            if len(answer.strip()) < int(rule["min"]):
+                return False, "%d characters, wanted %s" % (len(answer.strip()), rule["min"])
+        elif kind == "reasoning":
+            if not int(row.get("reasoning_chars") or 0):
+                return False, "no reasoning block: thinking did not turn on"
+        else:
+            return False, "unknown expectation %r" % kind
+    return True, "cut at its token cap" if row.get("truncated") else "shown"
+
+
+def smoke_of(slot):
+    """This arm's functional prompts, start by start, with the sidecar identity that graded them.
+
+    Every primary start is read, not one: a capability that answers in two starts of three is the finding, and
+    averaging it away would be a kindness to nobody.
+    """
+    checks, sidecars, version = {}, set(), None
+    for index, (_per_item, _summary, path) in sorted(slot.items()):
+        directory = Path(path)
+        rows_path = directory / "smoke.jsonl"
+        if not rows_path.exists():
+            continue
+        sidecar_path = directory / "smoke-sidecar.json"
+        if sidecar_path.exists():
+            sidecars.add(hashlib.sha256(sidecar_path.read_bytes()).hexdigest())
+            spec = json.loads(sidecar_path.read_text(encoding="utf-8"))
+            version = version or spec.get("version")
+            expect = {row["name"]: row.get("expect") for row in spec.get("prompts", [])}
+            asks = {row["name"]: row.get("asks", "") for row in spec.get("prompts", [])}
+        else:
+            expect, asks = {}, {}
+        for row in read_jsonl(rows_path):
+            name = row.get("name") or "?"
+            passed, why = smoke_check(expect.get(name), row)
+            checks.setdefault(name, []).append({"start": index, "passed": passed, "why": why,
+                                                "tool_calls": int(row.get("tool_calls") or 0),
+                                                "produced": int(row.get("produced") or 0), "asks": asks.get(name, "")})
+    return {"checks": checks, "sidecars": sorted(sidecars), "version": version}
+
+
 def median(values, digits=2):
     return round(statistics.median(values), digits) if values else None
 
@@ -330,6 +396,52 @@ def render(items, manifest, cmp_, acc, mix, spd, agree, primary, diagnostic, not
                        % (arm, index, fmt(peaks.get("engine_rss_gib")), fmt(peaks.get("memavailable_gib")),
                           fmt(max(gtt) if gtt else None), fmt(peaks.get("gpureclaim_gib")),
                           "".join(" %s |" % fmt(peaks.get(c)) for c in cards)))
+
+    smokes = {arm: smoke_of(primary[arm]) for arm in (a, b)}
+    if any(smoke["checks"] for smoke in smokes.values()):
+        asks = {name: rows[0]["asks"] for name, rows in sorted(smokes[a]["checks"].items()) if rows and rows[0]["asks"]}
+        asks.update({name: rows[0]["asks"] for name, rows in sorted(smokes[b]["checks"].items())
+                     if rows and rows[0]["asks"]})
+        sidecars = sorted(set(smokes[a]["sidecars"]) | set(smokes[b]["sidecars"]))
+        version = next((smoke["version"] for smoke in (smokes[a], smokes[b]) if smoke["version"]), "unversioned")
+        named = "`%s` (`%s…`)" % (version, sidecars[0][:16]) if sidecars else "no sidecar was recorded beside them"
+        out.append("## Functional checks (not graded): the seven Phase 2 prompts, after each arm's items\n")
+        out.append("Asked in every primary start of both arms through the same request path as the scored items, and "
+                   "kept out of the accuracy figures above. The pass mark is each start's own copy of sidecar %s, so "
+                   "it can be re-opened beside the answer it judged.\n" % named)
+        if len(sidecars) > 1:
+            out.append("> **The starts were graded against sidecars that differ.** The pass marks below are not the "
+                       "same test; find which start carried which copy before reading this table.\n")
+        out.append("| check | what it has to show | %s | %s |" % (a, b))
+        out.append("| --- | --- | --- | --- |")
+        for name in sorted(set(smokes[a]["checks"]) | set(smokes[b]["checks"])):
+            cells = []
+            for arm in (a, b):
+                rows = smokes[arm]["checks"].get(name)
+                if not rows:
+                    cells.append("not asked")
+                    continue
+                passed = [row for row in rows if row["passed"] is True]
+                unknown = [row for row in rows if row["passed"] is None]
+                mark = "✓" if len(passed) == len(rows) else ("?" if unknown and not passed else "✗")
+                cells.append("%s %d/%d" % (mark, len(passed), len(rows)))
+                failures = [row for row in rows if row["passed"] is not True]
+                if failures:
+                    cells[-1] += " (%s)" % "; ".join("start %s: %s" % (row["start"], row["why"])
+                                                     for row in failures[:2])
+            out.append("| `%s` | %s | %s | %s |" % (name, asks.get(name, "-"), cells[0], cells[1]))
+        out.append("")
+        notes = []
+        for arm in (a, b):
+            for name, rows in sorted(smokes[arm]["checks"].items()):
+                for row in rows:
+                    if row["passed"] is not True:
+                        notes.append("- **%s start %s, `%s`**: %s (answer %d tokens, %d tool call(s))"
+                                     % (arm, row["start"], name, row["why"], row["produced"], row["tool_calls"]))
+        if notes:
+            out.append("What came back where a check did not pass:\n")
+            out.extend(notes[:24])
+            out.append("")
 
     out.append("## Does the route repeat itself? (primary starts, item by item)\n")
     out.append("| arm | items | answered the same way | items it could not repeat |")

@@ -1,0 +1,257 @@
+{
+ "version": "ds4-smoke-1",
+ "source": "rig-01:~/ds4-1214-exl3/validate.py PROMPTS (the seven Phase 2 functional prompts), byte-for-byte prompts",
+ "why": "The scored corpus asks forty text questions and grades them. These seven ask what the scored corpus cannot: does the vision tower run, does the tool encoding produce a call, does a tool result come back through the template, does thinking turn on when asked. They are not graded for accuracy - they are recorded per start and reported beside the accuracy tables, because a route that answers forty questions and cannot read a picture is not the route Phase 2 certified.",
+ "thinking_switch": "enable_thinking is stated for every prompt, because `thinking` in the request body is not a switch on the OpenAI-completions path (serve/model_api.py:124) and the run config's reasoning_effort fills any request that names no level of its own (serve/server.py:3773).",
+ "expectation_kinds": {
+  "tool_calls": "the response carried at least `min` function calls",
+  "contains_any": "the answer text holds at least one of `any` (case-folded)",
+  "min_chars": "the answer text is at least this long",
+  "reasoning": "a reasoning block was produced (the thinking-on check)"
+ },
+ "prompts": [
+  {
+   "name": "reason",
+   "asks": "thinking turns on when it is asked, and the answer is a paragraph",
+   "max_tokens": 1024,
+   "enable_thinking": true,
+   "expect": [
+    {
+     "kind": "reasoning"
+    },
+    {
+     "kind": "min_chars",
+     "min": 40
+    }
+   ],
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a precise scientific assistant."
+    },
+    {
+     "role": "user",
+     "content": "In one short paragraph: why is the evening sky blue rather than red, and what does that tell you about the path length of the light that reaches an observer at horizon?"
+    }
+   ]
+  },
+  {
+   "name": "coding",
+   "asks": "returns code defining the function it names",
+   "max_tokens": 256,
+   "enable_thinking": false,
+   "expect": [
+    {
+     "kind": "contains_any",
+     "any": [
+      "def weekdays",
+      "weekdays("
+     ]
+    }
+   ],
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a Python function `weekdays(year, month)` that returns the weekday names of every day of that month, using no external library. Return only the code."
+    }
+   ]
+  },
+  {
+   "name": "tools",
+   "asks": "calls a tool instead of answering out of the prompt",
+   "max_tokens": 128,
+   "enable_thinking": false,
+   "expect": [
+    {
+     "kind": "tool_calls",
+     "min": 1
+    }
+   ],
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Berlin right now? You must use a tool to find out."
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Report the current weather at a location.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string",
+         "description": "city name"
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    }
+   ],
+   "tool_choice": "auto"
+  },
+  {
+   "name": "vision",
+   "asks": "describes a picture read from the pack under test",
+   "max_tokens": 128,
+   "enable_thinking": false,
+   "image": {
+    "file": "maya-logo.png",
+    "mime": "image/png"
+   },
+   "expect": [
+    {
+     "kind": "min_chars",
+     "min": 20
+    }
+   ],
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Describe this picture in one sentence: what shapes and colours do you see?"
+      },
+      {
+       "type": "image_url",
+       "image_url": {
+        "url": ""
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "facts",
+   "asks": "names the three longest rivers",
+   "max_tokens": 64,
+   "enable_thinking": false,
+   "expect": [
+    {
+     "kind": "contains_any",
+     "any": [
+      "nile",
+      "amazon",
+      "yangtze"
+     ]
+    }
+   ],
+   "messages": [
+    {
+     "role": "user",
+     "content": "Name the three longest rivers in the world, in order, with their approximate lengths in kilometres. One line each."
+    }
+   ]
+  },
+  {
+   "name": "multi",
+   "asks": "uses a fact given three turns earlier",
+   "max_tokens": 96,
+   "enable_thinking": false,
+   "expect": [
+    {
+     "kind": "contains_any",
+     "any": [
+      "pixel",
+      "7"
+     ]
+    }
+   ],
+   "messages": [
+    {
+     "role": "system",
+     "content": "Answer in one short sentence. Use the fact the user gave you."
+    },
+    {
+     "role": "user",
+     "content": "My cat is called Pixel and she is 3 years old."
+    },
+    {
+     "role": "assistant",
+     "content": "Noted: Pixel, age 3."
+    },
+    {
+     "role": "user",
+     "content": "How old will Pixel be in 4 years, and what is her name?"
+    },
+    {
+     "role": "assistant",
+     "content": "Pixel will be 7 years old."
+    },
+    {
+     "role": "user",
+     "content": "Restate that in the form: <name> - <age> years."
+    }
+   ]
+  },
+  {
+   "name": "toolret",
+   "asks": "continues from a tool result fed back through the template",
+   "max_tokens": 64,
+   "enable_thinking": false,
+   "expect": [
+    {
+     "kind": "contains_any",
+     "any": [
+      "21",
+      "clear"
+     ]
+    }
+   ],
+   "messages": [
+    {
+     "role": "user",
+     "content": "What is the weather in Berlin? Use the tool."
+    },
+    {
+     "role": "assistant",
+     "content": "",
+     "tool_calls": [
+      {
+       "id": "call_frozen_1",
+       "type": "function",
+       "function": {
+        "name": "get_weather",
+        "arguments": "{\"location\":\"Berlin\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_frozen_1",
+     "content": "{\"temp_c\": 21, \"sky\": \"clear\"}"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "get_weather",
+      "description": "Report the current weather at a location.",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "location": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "location"
+       ]
+      }
+     }
+    }
+   ],
+   "tool_choice": "auto"
+  }
+ ]
+}

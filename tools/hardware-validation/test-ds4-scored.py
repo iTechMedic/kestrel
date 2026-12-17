@@ -34,6 +34,7 @@ REPO = HERE.parent.parent
 SUBSET = HERE / "bench-subset-40"
 PARENT = HERE / "bench-corpus"
 SIDECAR = HERE / "ds4-scored-preflight8.json"
+SMOKE7 = HERE / "ds4-scored-smoke7.json"
 CORPUS_TOOL = HERE / "ds4-scored-corpus.py"
 RUNNER = HERE / "ds4-scored-run.py"
 REPORT = HERE / "ds4-scored-report.py"
@@ -589,6 +590,71 @@ class FakeResponse:
         return False
 
 
+# ------------------------------------------------------------------ the functional smoke, without an engine
+def smoke_row(name, **facts):
+    return dict({"name": name, "ok": True, "answer": "", "reasoning_chars": 0, "tool_calls": 0, "produced": 0,
+                 "finish": "stop", "truncated": False}, **facts)
+
+
+class Smoke(unittest.TestCase):
+    """Seven prompts that ask what forty text questions cannot: does the vision tower run, does a tool get called,
+    does a tool result come back through the template, does thinking turn on when asked."""
+
+    def test_the_sidecar_names_seven_prompts_each_with_a_pass_mark(self):
+        spec = json.loads(SMOKE7.read_text(encoding="utf-8"))
+        self.assertEqual([row["name"] for row in spec["prompts"]],
+                         ["reason", "coding", "tools", "vision", "facts", "multi", "toolret"])
+        for prompt in spec["prompts"]:
+            self.assertTrue(prompt.get("asks"), "%s says nothing about what it shows" % prompt["name"])
+            self.assertIsInstance(prompt["enable_thinking"], bool)
+            self.assertTrue(prompt.get("expect"), "%s has no pass mark, so it cannot fail" % prompt["name"])
+        self.assertEqual({row["name"] for row in spec["prompts"] if row.get("tools")}, {"tools", "toolret"})
+        self.assertEqual([row["name"] for row in spec["prompts"] if row.get("image")], ["vision"])
+
+    def test_the_picture_comes_from_the_pack_and_its_absence_is_not_a_result(self):
+        """validate.py asked with `missing.png` when the file was absent; a description of nothing is not vision."""
+        with tempfile.TemporaryDirectory() as tmp:
+            pack = Path(tmp) / "pack"
+            pack.mkdir()
+            _spec, entries = module_runner.smoke_bodies(SMOKE7, pack)
+            vision = [entry for entry in entries if entry["name"] == "vision"][0]
+            self.assertIn("no maya-logo.png", vision["missing"])
+            asked = module_runner.ask_smoke(8111, "key", vision)
+            self.assertFalse(asked["ok"])
+            self.assertIn("no maya-logo.png", asked["error"])
+            self.assertNotIn("answer", asked)
+            (pack / "maya-logo.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 48)
+            _spec, entries = module_runner.smoke_bodies(SMOKE7, pack)
+            vision = [entry for entry in entries if entry["name"] == "vision"][0]
+            self.assertIsNone(vision["missing"])
+            parts = vision["body"]["messages"][0]["content"]
+            self.assertTrue([p for p in parts if p.get("type") == "image_url"][0]["image_url"]["url"]
+                            .startswith("data:image/png;base64,"))
+            self.assertNotIn("missing.png", json.dumps(vision["body"]))
+            tools = [entry for entry in entries if entry["name"] == "tools"][0]
+            self.assertEqual(tools["body"]["tools"][0]["function"]["name"], "get_weather")
+            thinking = [entry["body"]["chat_template_kwargs"]["enable_thinking"] for entry in entries]
+            self.assertEqual(thinking, [True] + [False] * 6, "only `reason` asks for thinking, by name")
+
+    def test_a_check_says_what_it_needed_to_see(self):
+        check = module_report.smoke_check
+        self.assertEqual(check([{"kind": "tool_calls", "min": 1}], smoke_row("tools", tool_calls=1)), (True, "shown"))
+        self.assertEqual(check([{"kind": "tool_calls", "min": 1}], smoke_row("tools", answer="sunny in Berlin")),
+                         (False, "0 tool call(s), wanted 1"))
+        self.assertEqual(check([{"kind": "reasoning"}], smoke_row("reason", answer="x" * 200)),
+                         (False, "no reasoning block: thinking did not turn on"))
+        self.assertEqual(check([{"kind": "min_chars", "min": 40}], smoke_row("reason", answer="too short")),
+                         (False, "9 characters, wanted 40"))
+        self.assertEqual(check([{"kind": "contains_any", "any": ["nile", "amazon"]}],
+                               smoke_row("facts", answer="1. Amazon 6992 km")), (True, "shown"))
+        self.assertEqual(check(None, smoke_row("vision", answer="anything")),
+                         (None, "no sidecar beside this start: nothing was asked to be shown"))
+        self.assertEqual(check([{"kind": "min_chars", "min": 5}],
+                               {"name": "vision", "ok": False, "error": "connection refused"})[0], False)
+        self.assertEqual(check([{"kind": "min_chars", "min": 4}], smoke_row("facts", answer="Nile", truncated=True)),
+                         (True, "cut at its token cap"))
+
+
 # ------------------------------------------------------------------ the pipeline, end to end
 class FakeStart:
     """One synthetic engine start: the answer text, the engine's own figures, and the identity record around them."""
@@ -596,6 +662,7 @@ class FakeStart:
     def __init__(self, root, arm, index, answers, pack, peaks=None, extra=()):
         self.dir = Path(root) / ("%s-%d%s" % (arm, index, "-extra" if extra else ""))
         self.dir.mkdir(parents=True)
+        self.arm, self.start_index = arm, index
         self.records = []
         for item_id, kind in answers.items():
             answer = self.answer_for(item_id, kind)
@@ -626,6 +693,13 @@ class FakeStart:
                                                        "card0:apu:gtt_gib": 91.0, "card0:apu:vram_free_mib": 1180.0,
                                                        "card1:discrete:vram_free_mib": 700.0,
                                                        "gpureclaim_gib": 190.0}}, indent=1), encoding="utf-8")
+
+    def write_smoke(self, rows):
+        """The functional prompts this start was asked after its items, with the sidecar that says what each had to
+        show.  Separate from the constructor because not every fixture start is asked them, and a report has to be
+        able to tell "not asked" from "asked and failed"."""
+        write_jsonl(self.dir / "smoke.jsonl", [dict(row, arm=self.arm, start_index=self.start_index) for row in rows])
+        (self.dir / "smoke-sidecar.json").write_bytes(SMOKE7.read_bytes())
 
     @staticmethod
     def answer_for(item_id, kind):
@@ -660,6 +734,17 @@ class Pipeline(unittest.TestCase):
             if n == 2:
                 per["ins-08"] = "fail"
             cls.starts_b.append(FakeStart(cls.root, "exl3-29", n, per, cls.pack_b))
+        # every primary start is also asked the functional prompts; the Maya-XS arm cannot read the picture in its
+        # second start, which is the case the report must not average away
+        for start in cls.starts_a + cls.starts_b:
+            missing = start.arm == "gguf-xs" and start.start_index == 2
+            start.write_smoke([smoke_row("tools", answer="", tool_calls=1, produced=12),
+                               smoke_row("vision", answer="" if missing else "a blue ring on a white field",
+                                         ok=not missing, produced=0 if missing else 11,
+                                         **({"error": "no maya-logo.png in the pack this start was given"} if missing
+                                            else {})),
+                               smoke_row("reason", answer="Rayleigh scattering, and the longer path at horizon",
+                                         reasoning_chars=412, produced=210)])
         cls.addClassCleanup(cls.tmp.cleanup)
 
     def spec(self, extra_a=(), extra_b=()):
@@ -674,6 +759,18 @@ class Pipeline(unittest.TestCase):
                           "--no-sandbox", *argv)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return out.read_text(encoding="utf-8")
+
+    def test_the_functional_checks_are_reported_and_stay_out_of_the_accuracy(self):
+        text = self.report(tag="smoke")
+        self.assertIn("## Functional checks (not graded)", text)
+        self.assertIn("`ds4-smoke-1`", text)
+        self.assertRegex(text, r"\| `tools` \| [^|]* \| ✓ 3/3 \| ✓ 3/3 \|")
+        self.assertRegex(text, r"\| `vision` \| [^|]* \| ✓ 3/3 \| ✗ 2/3 \(")
+        self.assertIn("no maya-logo.png", text)
+        self.assertIn("**gguf-xs start 2, `vision`**", text)
+        self.assertIn("`reason`", text)
+        # the accuracy tables above are unchanged by their presence: the same counts the graded items alone give
+        self.assertRegex(text, r"\| overall \| 7/8 = 87\.5 % [^|]* \| 6/8 = 75\.0 %")
 
     def test_the_pipeline_reports_named_arms_and_three_starts(self):
         text = self.report(tag="main")
