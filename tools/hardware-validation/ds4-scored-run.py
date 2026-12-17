@@ -275,6 +275,26 @@ def process_environ(pid, proc="/proc"):
 
 
 # ------------------------------------------------------------------ the memory sampler
+def meminfo_gib(path="/proc/meminfo"):
+    """MemAvailable and GPUReclaim in GiB, under the keys the reports read.
+
+    The field names in `/proc/meminfo` carry a trailing colon ("MemAvailable:"), and the first version of this kept it:
+    the summary then held `memavailable:_gib` while the report asked for `memavailable_gib`, so a start that had
+    measured its memory printed `n/a` for it.  The colon is stripped here rather than tolerated downstream, because the
+    key name is what two tools have to agree on.
+    """
+    got = {}
+    try:
+        with open(path) as handle:
+            for line in handle:
+                if line.startswith(("MemAvailable", "GPUReclaim")):
+                    key, value, _unit = line.split()
+                    got[key.rstrip(":").lower() + "_gib"] = int(value) / 1048576
+    except OSError:
+        pass                                    # no /proc is a machine this sampler cannot read, not a reading of zero
+    return got
+
+
 class Sample(threading.Thread):
     """VRAM used and free per card, GTT, MemAvailable, GPUReclaim and this run's engine RSS, twice a second.
 
@@ -282,14 +302,21 @@ class Sample(threading.Thread):
     recorded no engine RSS at all.  Free VRAM is kept as a *minimum*, because the question asked of it ("did the
     1024 MiB reserve hold") is a floor question, and Phase 4's single window-wide sampler file could not answer it per
     start.
+
+    Only `card<N>` nodes are read.  `/sys/class/drm` also offers `renderD<N>`, which is the same GPU behind a render
+    node and reports the same numbers, and a peak recorded twice under two names reads as two devices in the report's
+    per-card columns.
     """
 
-    def __init__(self, pattern, interval=0.5):
+    def __init__(self, pattern, interval=0.5, drm="/sys/class/drm", meminfo="/proc/meminfo"):
         super().__init__(daemon=True)
         self.pattern, self.interval, self.stop, self.peak = pattern, interval, False, {}
+        self.meminfo = meminfo
         self.cards = {}
-        for card in sorted(os.listdir("/sys/class/drm")) if os.path.isdir("/sys/class/drm") else []:
-            device = "/sys/class/drm/%s/device/" % card
+        for card in sorted(os.listdir(drm)) if os.path.isdir(drm) else []:
+            device = "%s/%s/device/" % (drm, card)
+            if not card.startswith("card") or not card[4:].isdigit():
+                continue
             try:
                 total = int(open(device + "mem_info_vram_total").read())
             except (OSError, ValueError):
@@ -315,13 +342,7 @@ class Sample(threading.Thread):
                 got["%s:%s:vram_used_gib" % (card, kind)] = used / 1073741824
                 got["%s:%s:vram_free_mib" % (card, kind)] = (total - used) / 1048576
                 got["%s:%s:gtt_gib" % (card, kind)] = gtt / 1073741824
-            try:
-                for line in open("/proc/meminfo"):
-                    if line.startswith(("MemAvailable", "GPUReclaim")):
-                        key, value, _unit = line.split()
-                        got[key.lower() + "_gib"] = int(value) / 1048576
-            except OSError:
-                pass
+            got.update(meminfo_gib(self.meminfo))
             for pid in self.pids():
                 try:
                     rss = int(open("/proc/%s/status" % pid).read().split("VmRSS:")[1].split()[0]) / 1048576
@@ -341,14 +362,21 @@ class Sample(threading.Thread):
 def request_body(prompt, max_tokens, stream=True):
     """One item, one fresh conversation, greedy, thinking off.
 
-    `thinking: "off"` is said per request because the config carries `reasoning_effort: "high"`: left to the default a
-    1214 request spends the item's token budget on a thinking block and the answer runs into the cap, which would read
-    as a truncation instead of as the harness's own mistake.  `stream: true` is what makes time-to-first-token
-    measurable at all - the front end reports the engine's own timings either way, but only a stream shows when the
-    first token landed.
+    Thinking is switched with `chat_template_kwargs: {"enable_thinking": false}` because that is the switch the
+    OpenAI-completions path actually reads (`serve/model_api.py:124`).  Anthropic's `thinking` field is ignored on this
+    path, and the preflight proved what that costs: with `"thinking": "off"` in the body, every answer of a start on
+    rig-01 came back with a reasoning block anyway, and one coding item spent 605 of its 640 tokens on thinking -
+    which the report would have counted as a near-truncation of the model rather than as this file's own mistake.
+    Saying nothing is worse still: the run config carries `reasoning_effort: "high"`, and the front end fills that into
+    any request that names no level of its own (`serve/server.py:3773`).  The corpus was frozen for
+    `enable_thinking=False`, so both arms have to be asked that way or their answers are not comparable with the GLM
+    numbers, let alone with each other.
+
+    `stream: true` is what makes time-to-first-token measurable at all - the front end reports the engine's own timings
+    either way, but only a stream shows when the first token landed.
     """
-    return {"model": "m", "temperature": 0, "top_p": 1.0, "thinking": "off", "max_tokens": int(max_tokens),
-            "stream": bool(stream), "messages": [{"role": "user", "content": prompt}]}
+    return {"model": "m", "temperature": 0, "top_p": 1.0, "max_tokens": int(max_tokens), "stream": bool(stream),
+            "chat_template_kwargs": {"enable_thinking": False}, "messages": [{"role": "user", "content": prompt}]}
 
 
 def read_stream(response):

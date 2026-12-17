@@ -356,7 +356,10 @@ class StateIsolation(unittest.TestCase):
     def test_a_request_is_greedy_thinking_off_and_streamed(self):
         body = module_runner.request_body("prompt", 640)
         self.assertEqual(body["temperature"], 0)
-        self.assertEqual(body["thinking"], "off")
+        # the OpenAI path reads chat_template_kwargs (serve/model_api.py:124); Anthropic's "thinking" field is ignored
+        # there, so a preflight start asked with that field and got a thinking block on all eight items
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertNotIn("thinking", body, "an ignored field is a claim about the switch, not the switch")
         self.assertTrue(body["stream"])
         self.assertEqual(body["max_tokens"], 640)
         self.assertEqual(body["messages"], [{"role": "user", "content": "prompt"}])
@@ -395,6 +398,47 @@ class StateIsolation(unittest.TestCase):
         self.assertEqual(answer, "one shot")
         self.assertIsNone(ttft, "a front end that did not stream has no first-token time; that is said, not zeroed")
         self.assertEqual(usage["prompt_tokens"], 5)
+
+
+class Sampler(unittest.TestCase):
+    """The sampler's key names are a contract with the report; the first version of it broke that contract silently."""
+
+    MEMINFO = ("MemTotal:       131064692 kB\n"
+               "MemAvailable:   31083644 kB\n"
+               "GPUReclaim:     17825792 kB\n"
+               "SwapTotal:             0 kB\n")
+
+    def test_memavailable_and_gpureclaim_are_keyed_as_the_report_reads_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "meminfo"
+            path.write_text(self.MEMINFO, encoding="utf-8")
+            got = module_runner.meminfo_gib(str(path))
+            self.assertEqual(sorted(got), ["gpureclaim_gib", "memavailable_gib"])
+            self.assertAlmostEqual(got["memavailable_gib"], 31083644 / 1048576, places=6)
+            self.assertAlmostEqual(got["gpureclaim_gib"], 17825792 / 1048576, places=6)
+
+    def test_an_unreadable_meminfo_is_not_a_reading_of_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(module_runner.meminfo_gib(str(Path(tmp) / "absent")), {})
+
+    def test_one_gpu_gives_one_card_entry(self):
+        """renderD128 is card1 behind a render node and reports the same numbers: sampling both turns one GPU into two
+        columns in the report's memory table."""
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp) / "drm"
+            # card2 is rig-01's 8060S: its 512 MiB dedicated slice is over the sampler's 20 MiB line, so the label
+            # it gets ("discrete") means "has a VRAM pool of its own", not "is a discrete card" - which is what the
+            # report's per-card column says it is reporting, and what the Phase 4 evidence recorded under the same keys
+            for node, total in (("card1", 32 * 2**30), ("card2", 512 * 2**20), ("card3", 8 * 2**20),
+                                ("renderD128", 32 * 2**30), ("renderD129", 512 * 2**20),
+                                ("card1-HDMI-A-1", 32 * 2**30)):
+                (drm / node / "device").mkdir(parents=True)
+                (drm / node / "device" / "mem_info_vram_total").write_text(str(total))
+            sampler = module_runner.Sample("--pack nowhere", drm=str(drm), meminfo=str(Path(tmp) / "none"))
+            self.assertEqual(sorted(sampler.cards), ["card1", "card2", "card3"])
+            self.assertEqual(sampler.cards["card1"][1], "discrete")
+            self.assertEqual(sampler.cards["card2"][1], "discrete")
+            self.assertEqual(sampler.cards["card3"][1], "apu")
 
 
 class FakeResponse:
