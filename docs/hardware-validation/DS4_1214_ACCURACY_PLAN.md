@@ -251,10 +251,14 @@ what the preflight was for.
    pack it holds, and an engine holding a different pack is not counted as this run's memory.
 
 Each is covered by a CPU test (`test-ds4-scored.py`, 28 tests, green on the workstation and on the rig; `257e8d6c`,
-`5331476c`).  The two summaries on disk still carry the old spellings, so `preflight-report.md` prints `n/a` for engine
-RSS, MemAvailable and GPUReclaim and shows `renderD128`/`renderD129` as columns: that is what those two starts
-recorded.  The figures below are read off the summaries themselves, and the full benchmark's starts will render from
-the report instead.
+`5331476c`).  Everything quoted here is archived at `raw/ds4-phase5-preflight/`: both clean starts' summaries, answers
+and engine/front-end logs, the two `.thinking-on` summaries that show what the first pair of starts generated, and the
+report regenerated from them - beside the fuller `~/ds4-1214-phase5/` on the rig.
+
+The two summaries on disk still carry the old key spellings, so `preflight-report.md` prints `n/a` for engine RSS,
+MemAvailable and GPUReclaim and shows `renderD128`/`renderD129` as columns: that is what those two starts recorded, and
+rewriting evidence to tidy a table is not on the table.  The figures below are read off the summaries themselves, and
+the full benchmark's starts will render from the report instead.
 
 **Measured, clean starts, 8 items, thinking off, one start per arm.**  Throughput columns are the engine's own per-item
 timings (median over the items that generated); TTFT is the first token read off the stream.
