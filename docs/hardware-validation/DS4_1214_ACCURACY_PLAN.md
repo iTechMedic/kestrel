@@ -1,8 +1,9 @@
 # Phase 5, proposed: the 1214 Maya-XS GGUF against the 1214 EXL3 2.9 bpw on the frozen 40-item subset
 
-Status: **a plan, nothing run.**  No engine was started for this document, no item was asked, no rig state was touched.
-It exists because `DEEPSEEK_1214_EXL3_VALIDATION.md` §12 can only call the EXL3 route "optional, pending quality
-testing": the only correctness evidence so far is the observed text of seven prompts.
+Status: **run on 2026-12-17, 14:59-15:27 on rig-01.**  The results are `DEEPSEEK_1214_EXL3_VALIDATION.md` §14 and
+`raw/ds4-1214-phase5/`; the sections below are the plan as written before the run, kept unedited so the deviation
+between plan and execution is visible.  It exists because §12 could only call the EXL3 route "optional, pending
+quality testing": the only correctness evidence then was the observed text of seven prompts.
 
 ## 1. The question, and what an answer would be worth
 

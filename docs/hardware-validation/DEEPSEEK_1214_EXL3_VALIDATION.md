@@ -373,20 +373,25 @@ Inferred, and labelled as such wherever it appears:
 * **1214 Maya-XS GGUF stays the preferred performance route.**  Measured against it, the EXL3 route loads in
   1.2-1.7x the time, prefills 4-11x slower, decodes 2-4x slower, takes 3.2-3.4x the wall time for the seven
   prompts, and keeps only 85.4 % of the overflow routing in the helper pool where the GGUF keeps 100 %.
-* **EXL3 2.9 bpw is an optional supported route, pending quality testing.**  It installs from a pinned two-revision
-  manifest, packs, validates every component, loads at 65536 context, and answers all seven prompts including
-  the image and the two tool requests, with draft acceptance equal to the GGUF's (63-67 % vs 64 %).  Both routes
-  left the rig as they found it and did not disturb production.
-* Not tested, and the reason the route is only "optional": no quality suite of any kind (`glm_quality`,
-  `hard_quality`, long-context recall, repetition, refusal) was run on this pack - this phase was not authorised
-  to add inference beyond the seven Phase 2 prompts, so the only correctness evidence is the observed text in
-  §7; single rig, single ROCm build, thinking budget 400 as production sets it, no 65536-token stress.  The scored
-  comparison that would settle the route's standing is written up - harness audit, matched configuration, runtime
-  estimate - in `DS4_1214_ACCURACY_PLAN.md`, as a proposal: nothing in it has been run.
+* **EXL3 2.9 bpw is an optional supported route.**  It installs from a pinned two-revision manifest, packs,
+  validates every component, loads at 65536 context, and answers all seven prompts including the image and the two
+  tool requests, with draft acceptance equal to the GGUF's (63-67 % vs 64 %).  Both routes left the rig as they
+  found it and did not disturb production.  §14 has since scored it against the GGUF on 40 deterministic items over
+  three starts each: **37/40 both**, the forty items unable to separate them (McNemar p = 1.000), all seven
+  functional checks passing, at 2.25x the wall time and 19 GiB more host RSS.
+* What "optional" still rests on, after §14: this is a scored corpus of short text prompts at 32768 context, not a
+  quality suite - no `glm_quality` or `hard_quality`, no long-context recall, repetition or refusal, no
+  65536-token stress - and its budgets were raised on 17 items to suit thinking-off decoding, so it says nothing
+  about thinking-on behaviour.  Single rig, single ROCm build, thinking budget 400 as production sets it.  The plan
+  it was run from, `DS4_1214_ACCURACY_PLAN.md`, is now annotated as executed.
 * Release blockers, in the order they cost someone time:
-  1. §9: greedy output of the EXL3 route is not repeatable start to start, cause unknown.  Until it is
-     explained, no release note may describe EXL3 greedy output as reproducible, and any parity test on this
-     route has to be placement-and-start aware.
+  1. §9, and now at corpus scale in §14: greedy output of the EXL3 route is not repeatable start to start - 21 of
+     40 items changed text across three starts where the GGUF changed none - and the cause is unknown.  Decided on
+     2026-12-17 to be a **documented limitation of that route rather than a release gate**, since the shipped route
+     is GGUF and its output was byte-identical in every start: it does not block a release.  What it does bar,
+     unchanged: any release note describing EXL3 greedy output as reproducible, and any parity test on this route
+     that is not placement-and-start aware.  §9's determinism probe remains the cheap way to split the causes, and
+     it needs inference runs nobody has authorised.
   2. The 1024 MiB reserve is violated at 65536 in **both** quants: 729 MiB free on the engine's own account (EXL3
      run1) against 765 MiB for the GGUF, and as low as 593 MiB in the external sampler (§6).  The context stays
      32768 in production until the learned late reserve is verified with `MAYA_DS4_LATE_FILE` un-frozen - the same
@@ -410,10 +415,12 @@ Inferred, and labelled as such wherever it appears:
      offset 11202, last at 110353945).  Nothing here explains the difference - the only synced file, `maya.py`, is
      not compiled into the binary - and no two builds can currently be shown equivalent except by running them
      (which is what §7's control does for 6 prompts, warm).
-  8. Six commits sit unpushed on `integrate/upstream-f8cbd3e0` above `78cd9b6d` - `4e5973b3`, `b1b07030`,
-     `42887032`, `7d04a3a959`, `4fb1b44d`, `209dd152` - with this document's own commits after them; pushing was
-     out of scope.  The first of them is a correctness fix in the installer (a taken-over check file inheriting
-     another file's verified digest), so it should not live only in this worktree.
+  8. Twenty-one commits sit unpushed on `integrate/upstream-f8cbd3e0` above `78cd9b6d` - list them with
+     `git log --oneline 78cd9b6d..HEAD`: the Phase 4 fixes and harness (`4e5973b3` … `4fb1b44d`), the Phase 5
+     correctness pass (`7d04a3a9`, `209dd152`), the Phase 5 corpus, harness, report and 37 CPU tests
+     (`519299c7` … `f85cecd9`, `5d0e5d31`), the run's raw evidence (`8177c533`), and this document's commits.
+     Pushing was out of scope every phase.  The oldest of them is a correctness fix in the installer (a taken-over
+     check file inheriting another file's verified digest), so it should not live only in this worktree.
   9. Carried over, unchanged by this phase: the GLM H1 (peer-hop silent corruption) and H4 (start-to-start greedy
      divergence) drafts are still with upstream.
 
@@ -447,3 +454,198 @@ VAL_D=~/ds4-1214-gguf-newexe VAL_CTX=65536 VAL_PORT=8231 python3 validate.py 1
   `~/ds4-1214-exl3/maya-ds4.phase2-baseline` is Phase 2's engine binary, kept so §12's comparison stays checkable.
 * `MAYA_GLM_P2P=0` is exported in both `run.sh` and `phase4-extra.sh`: on this rig the peer mailbox path stays
   out, as it does in production (`docs/hardware-validation/PEER_PATH_DEFECT.md`).
+
+## 14. Phase 5: the forty scored items, both routes, three starts each
+
+Run 2026-12-17 14:59:49-15:27:36 on rig-01 - 22 min 47 s, six starts, one difference per arm (`--pack`), the same
+binary `5ac524d2c4ca3a89…` as §6, 32768 context, greedy, thinking off except where the check asks for it, ports
+8331-8333.  Evidence: `raw/ds4-1214-phase5/` (`report.md` as the tooling generated it, `driver.log` with each
+start's memory summary, and the six per-start directories).  Nothing was built or downloaded; both packs came out as
+they went in (`pack_modified false` in all six summaries, `lane-times.txt` still absent from both directories), and
+production was idle before the first start and after the last.
+
+### The corpus had to be re-budgeted, and that is a declared deviation
+
+The frozen subset's budgets were written for a model that thinks.  With thinking off - which is what §12's route
+comparison needs, or the item's token budget is spent on a thinking block instead of on the answer - a reasoning
+item gets 384 tokens, and the preflight showed a 1214 chain of thought running past it.  So the run used
+`bench-subset-40-v2` (`scored-2-subset`, manifest `3262792173feb340…`, cut from `bench-corpus`, scored-2,
+`015d2904dd339bc7…`): the same forty items with 17 `max_tokens` values raised - six 128 to 256, eleven 384 to 768 -
+and no prompt, id, category, answer or checker moved.  `ds4-scored-corpus.py --rebudget` writes that one field, and
+the lineage check accepts a moved line only if the manifest declares `budget_overrides` **and** the set of differing
+fields is exactly `{max_tokens}`; without the declaration the original byte rule still fails the subset.  The five
+scoring tools it grades with hash as frozen, and the corpus validated 40/40 on the rig, sandbox grading, 14/14
+coding checkers executed, no scorer problem, before any model was asked anything.
+
+Consequence, stated plainly: the numbers below are comparable **between the two arms**, and not with Phase 1's GLM
+scores or with §7's six-prompt observations.
+
+### Accuracy: forty items cannot separate the routes
+
+| scope | gguf-xs | exl3-29 |
+|---|---|---|
+| coding (14) | 14/14 = 100 % | 14/14 = 100 % |
+| extraction (6) | 5/6 = 83.3 % | 5/6 = 83.3 % |
+| instruction (9) | 8/9 = 88.9 % | 9/9 = 100 % |
+| reasoning (11) | 10/11 = 90.9 % | 9/11 = 81.8 % |
+| overall | 37/40 = 92.5 % [80.1, 97.4] | 37/40 = 92.5 % [80.1, 97.4] |
+
+An item counts as passed only if all three of that arm's starts passed it (the rule `khv-scored-report.py` uses, and
+the same rule §9's repeatability table feeds).  Paired at the item, which is the unit that matters here: n = 40,
+b = 1, c = 1, McNemar exact two-sided p = 1.0000, odds ratio 1.00 [0.01, 78.50], risk difference 0.0000
+[-0.0750, +0.0750] (10 000 bootstrap resamples, seed 20261215).  Per verdict over all 120 records: gguf 111 pass /
+9 fail, exl3 113 / 7, no malformed, no timeout, no infra loss in either arm.  Both arms fail `ext-17` and `rsn-01`;
+each fails one the other passes:
+
+* `ins-17`, **gguf-xs, all three starts**: asked to rewrite a blurb without the words *amazing*, *revolutionary*,
+  *game-changing*, it wrote "It is not marketed as amazing, revolutionary, or game-changing."  A negative
+  constraint honoured in the act of denying it, deterministically, three times.  The pass-mark reason is
+  `contains 'amazing'`, not a scorer quibble: the item forbids the word anywhere in the reply.
+* `rsn-03`, **exl3-29, [pass, pass, fail]**: the failure *is* the arm's only truncation in 120 records
+  (768/768, `finish=length`), and the visible arithmetic in that answer is right up to where the cap stopped it.
+  One start's chain ran longer than the other two and lost the item for it.
+
+### Performance: matched by measurement, not by assumption
+
+Prompt tokens are identical for the same item in both arms (checked per item across all 120 pairs), 5,907 per start
+in each arm; completion tokens per start 6,189 (GGUF) against 6,084 (EXL3), 1.7 % apart.  So the rate columns are
+dividing like by like.  Rates are per-item medians over the 120 records, from the engine's own timings; TTFT is
+streamed.
+
+| | gguf-xs | exl3-29 | ratio |
+|---|---|---|---|
+| engine ready s | 48 | 54 | 1.13 |
+| prefill tok/s | 193.87 | 45.69 | 4.24 |
+| decode tok/s | 106.69 | 45.27 | 2.36 |
+| TTFT median / max s | 0.567 / 1.934 | 2.620 / 8.725 | 4.6 / 4.5 |
+| median item s | 1.69 | 5.64 | 3.34 |
+| sum of item s, per start | 272 | 763 | 2.81 |
+| whole start, three starts s | 174.5 / 168.6 / 168.6 | 365.8 / 385.8 / 398.5 | 2.25 |
+| generated / budgeted tokens | 18 567 / 65 472 | 18 252 / 65 472 | - |
+| draft acceptance | 0.814 | 0.799 | 0.98 |
+
+§7 measured 4-11x slower prefill and 2-4x slower decode at 65536 on six prompts; this measures 4.24x and 2.36x at
+32768 on 120 items whose median prompt is 104 tokens.  The decode ratio is the stable one.  None of this weakens
+§11's caveat: the median prompt here is even shorter, so a fixed per-prompt cost dominates the prefill ratio more,
+and still no counter in any log counts bytes read from disk during a prompt.
+
+### Truncations, counted rather than scored
+
+gguf-xs 6, exl3-29 1, out of 120 records each.  The GGUF's are the same two items in all three starts - `ext-17`
+256/256 and `rsn-01` 768/768 - which is deterministic rambling, and both items are among its four failures; the
+EXL3 route truncated once, `rsn-03` on its third start, which is its entire reasoning deficit in this corpus.
+Neither route was silently scored on an answer that never finished: `truncated` is recorded per item and the report
+counts it in its own column.
+
+### Restart consistency, now at corpus scale
+
+| | byte-identical answers across three independent starts | items whose grade moved |
+|---|---|---|
+| 1214 Maya-XS GGUF | **40 / 40** | none |
+| 1214 EXL3 2.9 bpw | **19 / 40** | `rsn-03` [pass, pass, fail] |
+
+That is §9's seven-prompt observation - all seven differed - restated at 21 of 40 items, 52.5 %, with the same
+binary, the same prompts, greedy, and the same frozen engine state: whatever the engine learned went to its own
+start directory (`lane-times.txt` is 672 bytes in `runs/gguf-xs-1/`, absent from the pack), the pack's
+`vram-late.txt` was read through a copy and `expert-profile.bin` opened read-only, and all six summaries say
+`pack_modified false`.  The *grades* held on 20 of those 21 items, which is why accuracy came out equal: the
+divergence shows in wording, code layout, and the length of a chain of thought, not usually in whether the answer
+is right.  No measured correlate explains it and no cause is established here; §9's determinism probe (the same
+prompt twice inside one start, repeated starts with the CPU lane and the helper disabled) is still the shortest way
+to split the candidates, and it needs inference runs nobody has authorised.  This stays separate from the GLM H4
+draft, as §9 insists: different model, different code, and here greedy at 32768.
+
+### Memory
+
+| | gguf-xs (starts 1/2/3) | exl3-29 (starts 1/2/3) |
+|---|---|---|
+| engine RSS max GiB | 7.30 / 7.29 / 7.30 | 26.75 / 26.27 / 26.92 |
+| MemAvailable floor GiB | 17.22 / 19.08 / 15.01 | 14.49 / 14.11 / 14.38 |
+| GTT peak GiB | 84.99 / 84.99 / 84.99 | 93.31 / 93.31 / 93.31 |
+| GPUReclaim peak GiB | 227.11 / 244.28 / 252.52 | 229.83 / 252.52 / 259.81 |
+| least free VRAM, layer card MiB | 628.5 / 629.4 / 627.2 | 590.23 / 590.24 / 590.25 |
+| least free VRAM, IGP card MiB | 340.8 / 341.7 / 339.6 | 340.0 / 338.8 / 340.0 |
+
+* **The 8.27 GiB GTT gap is a route property, not drift.**  Each arm's peak repeats to the hundredth of a GiB in
+  every start of its own arm, on matched prompts and matched output volume, so §8's unresolved difference between
+  the 93.31 GiB and 84.99 GiB peaks is now measured rather than reconciled by argument.  EXL3 also holds ~19 GiB
+  more in its own address space: mapped expert capacity is resident in the process, which is the difference between
+  7.3 and 26.7 GiB of RSS.
+* **The reserve floor is where §6 said it was, and the sampler was the accurate instrument.**  EXL3's least-free-VRAM
+  reading is 590 MiB in all three starts, against 627-629 for the GGUF.  Phase 4's external sampler said 593 MiB and
+  the engine's own checkpoints said 729 MiB for the same start; a matched, sampler-based measurement now lands on the
+  sampler's number.  Both stay above the 256 MiB stop floor this run was required to keep, and swap was 0 in every
+  sample of every start - blocker 2 (the 1024 MiB reserve at 65536) is untouched by a 32768 run.
+* **The counter's mechanism has a name now.**  Before the first start the driver printed `GPUReclaim` at 223 GiB with
+  *nothing* running, and the meminfo fields accounted for 35.8 of 125.0 GiB, with total process RSS at 0.24 GiB.
+  The missing ~89 GiB is the driver's TTM page pool, pinned by this box's kernel command line
+  (`ttm.page_pool_size=28835840` - 110 GiB of pages - with `ttm.pages_limit=32505856` and `amdgpu.gttsize=126976`);
+  pool pages sit outside the LRU lists meminfo sums, and they are what the counter reports as reclaimable.  That is
+  §8's "not a reservation, and not bytes" conclusion with its mechanism identified, from the box's own configuration
+  rather than from arithmetic.
+
+### The seven functional checks, inside the same starts
+
+Coding, facts, multi-turn recall, tool call, tool-result continuation, thinking-on reasoning and vision: **3/3 on
+both arms**, asked after each arm's forty items through the same request path as those items, and kept out of every
+accuracy figure above (they land in `smoke.jsonl`, never in `answers.jsonl`).  Two things had to be fixed to make
+that honest, both found before the run by exercising the whole pipeline on synthetic evidence:
+
+* Thinking is switched by the field this path reads.  `serve/server.py` takes `reasoning_effort`, not the Anthropic
+  `thinking` field, and the bench config carries `reasoning_effort: high` with a budget of 400 - so a prompt that
+  merely sets `thinking: "off"` gets a thinking block and spends the item's budget on it.  The sidecar sets the
+  field the code reads: on for `reason`, explicitly off for the other six.
+* **The packs carry no picture.**  Phase 2 and Phase 4 both kept `maya-logo.png` beside their own validator, so
+  "describe the picture beside your pack" would have been reported as *vision unavailable* on both arms - and
+  `validate.py`'s fallback asked with `missing.png` when the file was absent, which lets a description of nothing
+  count as a vision result.  The 512x512 PNG is committed with the sidecar (`ds4-scored-smoke7.json`, `b9f083d0…`,
+  the picture §6 showed both routes), the sidecar names its sha256, and `smoke_picture` resolves it by digest: the
+  sidecar's directory first, the pack second, and a file that is present but is not those bytes is a *problem*
+  rather than a picture, because showing the model something else is a different check the report would still have
+  called `vision`.  Which copy was shown is recorded in the row.  Both arms' vision answers hit the check's own
+  128-token cap, which is recorded too.
+
+### What this settles
+
+GGUF stays the preferred route: 2.25x end to end, 19 GiB less of the host's RAM, byte-reproducible greedy output,
+and equal scored accuracy.  EXL3 2.9 bpw is an optional supported route - it matches the GGUF on this corpus
+(37/40, p = 1.000), passes every functional check including vision and tool calling, and its costs are the ones §6
+and §7 measured, now with the GTT gap confirmed as its own.  The start-to-start divergence is, as decided on
+2026-12-17, a **documented limitation of that route** rather than a release gate, and it keeps barring exactly what
+§9 said it bars: no release note may call EXL3 greedy output reproducible, and no parity test on this route may
+ignore placement and start.
+
+### Limits of this section
+
+* Forty items, 14 of them coding, all short text: enough to exclude a difference larger than about 7.5 points of
+  pass rate, not one smaller.  It is not a quality suite, so §12's "optional" is narrowed, not withdrawn - no
+  `glm_quality`/`hard_quality`, no long-context recall, repetition or refusal.
+* 32768 context, thinking off, budgets raised on 17 items to suit it.  Nothing here speaks to 65536 or to
+  thinking-on behaviour.
+* Three starts per arm.  The 21/40 divergence rate is measured; the claim that EXL3 *grades* stably is itself a
+  three-start observation, and one of those starts did move a grade.
+* One rig, one ROCm build, one binary - the 8.7 % byte difference from Phase 2's build (blocker 7) is unresolved, so
+  these rates belong to `5ac524d2…` specifically, which every summary records.
+* Alternating order (A1 B1 A2 B2 A3 B3) spreads box drift over both arms; it does not prove drift absent, and the
+  GGUF arm ran marginally faster on its later two starts (168.6 s against 174.5 s).
+* The harness's 37 CPU tests cover grading, corpus lineage including the re-budget rule, isolation of per-start state,
+  the picture's digest resolution and the report's named arms; they were run on synthetic evidence, on workstation
+  and rig, before any engine start.
+
+### Reproducing this section
+
+```bash
+ssh rig-01
+~/kestrel-src-f8cbd3e0/tools/hardware-validation/ds4-scored-bench.sh ~/ds4-1214-phase5-bench   # six starts, ~23 min
+cd ~/kestrel-src-f8cbd3e0/tools/hardware-validation
+python3 ds4-scored-report.py --corpus bench-subset-40-v2 --expect-starts 3 \
+  --runs gguf-xs=~/ds4-1214-phase5-bench/runs/gguf-xs-1,gguf-xs=…-2,gguf-xs=…-3,exl3-29=…-1,exl3-29=…-2,exl3-29=…-3
+python3 test-ds4-scored.py                                                     # 37 tests, no engine, no rig
+```
+
+The report reads only the evidence on disk, so it regenerates without asking the engine anything.  The corpus the
+run used is the committed `tools/hardware-validation/bench-subset-40-v2`; the rig's copy rsynced back
+byte-identical after the run, which is the check that what ran is what is in the repository.  Its `answers.jsonl`
+holds the freeze run's validation answers, not model output.  The driver refuses to start on an engine whose sha256
+is not the one it names, refuses to reuse a start directory that holds evidence, stops at a free-VRAM floor of
+256 MiB, and stops if a start reports the pack changed under it.
