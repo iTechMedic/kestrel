@@ -1,0 +1,62 @@
+# sha256 of every raw hardware-evidence file committed to the private development line under raw/, by
+# relative path (relative to this directory).  The files themselves are not published: the public line carries
+# sanitized summaries and this index, so a reader can prove what the private evidence holds without holding it.
+# Verify: check out the private development line at the commit named below, then from this directory run
+#   sha256sum -c <(awk '!/^#/ {print $1"  "$2}' RAW_GIT_INDEX.sha256)
+# which reported 53 OK, 0 FAILED, when this file was written.
+# Nothing here is a claim about the rig's own evidence store, which is indexed, separately and by date,
+# by RAW_INDEX.sha256.
+# 53 files, generated 2026-12-17 from e5a3e533
+0971355f9a964dbdcf86009d6e38f83a45d13520b194a5e364165b104f019bcb  raw/ds4-1214-phase5/report.md  12793
+a9091ca7f394401aa18d2ff8dfb19ee711abc0c8030088eb92e2679503790d07  raw/ds4-1214-phase5/runs/exl3-29-1/answers.jsonl  49408
+a1be71338c44f3798e7c7141eca506e261defad650060957817f2248a78be3d2  raw/ds4-1214-phase5/runs/exl3-29-1/config.json  2407
+b9f083d059a336200b140cf7ab96100d0946b35b7d24b6c8203872efbbf866e4  raw/ds4-1214-phase5/runs/exl3-29-1/smoke-sidecar.json  6713
+996d21e1cccd7d789bcb4e7fd14d3988e2a5acbc4dbb828e168c7a3654707ed0  raw/ds4-1214-phase5/runs/exl3-29-1/smoke.jsonl  4036
+e675ab09ed4366cf8fdd690b65ce06750d028943f0de2182dac48ddf556964d7  raw/ds4-1214-phase5/runs/exl3-29-1/start-summary.json  14180
+60a04813aacad0750cc8ce87dafe944d047b69ff69e05123cc8245a36ca9c4c3  raw/ds4-1214-phase5/runs/exl3-29-1/token-savings.json  577
+4fd4fe9914f5271941e3bca5eba3b238f2881f49d320ca0c738ac49238fe84b5  raw/ds4-1214-phase5/runs/exl3-29-1/vram-late.txt  618
+7e6d8dda262f48c42298832c96356e2ea30b9bbd2d9430be7c4e891479cdd91c  raw/ds4-1214-phase5/runs/exl3-29-2/answers.jsonl  49430
+0fb38b645730d152c47a03c7726f7eeac4074fbc8c379fedeb50c952d852657d  raw/ds4-1214-phase5/runs/exl3-29-2/config.json  2407
+b9f083d059a336200b140cf7ab96100d0946b35b7d24b6c8203872efbbf866e4  raw/ds4-1214-phase5/runs/exl3-29-2/smoke-sidecar.json  6713
+dd3428f67554f304123135bdbf0490ee904f6b34967fed125add455cc250bc92  raw/ds4-1214-phase5/runs/exl3-29-2/smoke.jsonl  4167
+0088b05f3a375cacfeddc74505b94313f7f6f6874e6e1ab9c8629a33ea033aab  raw/ds4-1214-phase5/runs/exl3-29-2/start-summary.json  14178
+9f582524df5940c73b998f8d87e1975fe8281348a6f7fa0a506991011e3436d4  raw/ds4-1214-phase5/runs/exl3-29-2/token-savings.json  576
+4fd4fe9914f5271941e3bca5eba3b238f2881f49d320ca0c738ac49238fe84b5  raw/ds4-1214-phase5/runs/exl3-29-2/vram-late.txt  618
+9d0cbb107cd8da724ea900ee77d94a8280cd0975a66095fe46c9f8840a86a74d  raw/ds4-1214-phase5/runs/exl3-29-3/answers.jsonl  48925
+e96cb3a8ba25ee40ef92770c0e11373684d9621a66cc9c8b1db609b56be8d93b  raw/ds4-1214-phase5/runs/exl3-29-3/config.json  2407
+b9f083d059a336200b140cf7ab96100d0946b35b7d24b6c8203872efbbf866e4  raw/ds4-1214-phase5/runs/exl3-29-3/smoke-sidecar.json  6713
+11424a6f50fd7261570b67d57f6d81941a5f6dc6a9836dea6b3b3c90d913463d  raw/ds4-1214-phase5/runs/exl3-29-3/smoke.jsonl  4209
+4c7214359a0f9179a2630d500b690b8f4d6e8bf232eae5b39d6deb6d799e0f8b  raw/ds4-1214-phase5/runs/exl3-29-3/start-summary.json  14369
+f9b181649366d3fee28898fb8ce086f4d14b56494befaa0bd84ac3f219adf74f  raw/ds4-1214-phase5/runs/exl3-29-3/token-savings.json  577
+4fd4fe9914f5271941e3bca5eba3b238f2881f49d320ca0c738ac49238fe84b5  raw/ds4-1214-phase5/runs/exl3-29-3/vram-late.txt  618
+c9c7720d56f610ff9f073788ffa729f11f166c1a08a132833dcebff5bfbaa2a0  raw/ds4-1214-phase5/runs/gguf-xs-1/answers.jsonl  49039
+655480549248d79132fc73f981f4f11e3714f2b630603bf1ee817a447093227d  raw/ds4-1214-phase5/runs/gguf-xs-1/config.json  2419
+af3a7a998a11869f59c5d7dd86f5e600230a72cea65451e99e9b6edefa756e85  raw/ds4-1214-phase5/runs/gguf-xs-1/lane-times.txt  672
+b9f083d059a336200b140cf7ab96100d0946b35b7d24b6c8203872efbbf866e4  raw/ds4-1214-phase5/runs/gguf-xs-1/smoke-sidecar.json  6713
+0901156109232fa7dd6c8da376c9195526e029271f723dd0b2f08f44c70c5764  raw/ds4-1214-phase5/runs/gguf-xs-1/smoke.jsonl  4276
+3a317bdfef7f2c002bac0e2317f3ba7656de097d103edf0b7d38958229806f1e  raw/ds4-1214-phase5/runs/gguf-xs-1/start-summary.json  14405
+90205a1ac163a469f10fa9d03beeddded89f4c943ce8e36dcab6a86f61c05cb6  raw/ds4-1214-phase5/runs/gguf-xs-1/token-savings.json  577
+9a4420de912abdf0c9575884cb3f7a998bd8fd6468b5f4a6a17b47c486d3387c  raw/ds4-1214-phase5/runs/gguf-xs-1/vram-late.txt  214
+b4bae36f1d47e0b8d07356580507ee39712d484e1eb26723cecfe07a85578d1e  raw/ds4-1214-phase5/runs/gguf-xs-2/answers.jsonl  49043
+767a2c925cd37f1a767f717551d7208bbd95331f5e67aa0041329c6d2ecd311f  raw/ds4-1214-phase5/runs/gguf-xs-2/config.json  2419
+3c9d3c3ac3a6218f5cef87c1c56f45a6db6e36a30188fbdbe955c69caaceb1ac  raw/ds4-1214-phase5/runs/gguf-xs-2/lane-times.txt  672
+b9f083d059a336200b140cf7ab96100d0946b35b7d24b6c8203872efbbf866e4  raw/ds4-1214-phase5/runs/gguf-xs-2/smoke-sidecar.json  6713
+5710cf4ef06a66fc8f4ff9e87d790f270af84a49e3bcb3e6e3666c0527285f0f  raw/ds4-1214-phase5/runs/gguf-xs-2/smoke.jsonl  4275
+717c853fef94fde971752dae18ddab791a037716c060dc7ddcb5f16458c5c09c  raw/ds4-1214-phase5/runs/gguf-xs-2/start-summary.json  14406
+2b17fc1da65ffb36f8dd9946648be75501def28d67fbce1eaca03d67a2caa519  raw/ds4-1214-phase5/runs/gguf-xs-2/token-savings.json  575
+9a4420de912abdf0c9575884cb3f7a998bd8fd6468b5f4a6a17b47c486d3387c  raw/ds4-1214-phase5/runs/gguf-xs-2/vram-late.txt  214
+2364f1bd5b1edd062b2c31039492e0ee3e4dd3c75b5078f0c4ec7b114145a363  raw/ds4-1214-phase5/runs/gguf-xs-3/answers.jsonl  49039
+fef2ad100ced4176239ecbcf903750822609cd49a00fc47e8fec86269876cea4  raw/ds4-1214-phase5/runs/gguf-xs-3/config.json  2419
+d40d9da4173233ec240a396a10b8689f5d3faeca2efa5f07782878039234f6ce  raw/ds4-1214-phase5/runs/gguf-xs-3/lane-times.txt  672
+b9f083d059a336200b140cf7ab96100d0946b35b7d24b6c8203872efbbf866e4  raw/ds4-1214-phase5/runs/gguf-xs-3/smoke-sidecar.json  6713
+87ba953dabdf6f964bbc9eb7a3d33e216b21443cbb37d8f4a6f9bf4aa8cd9e87  raw/ds4-1214-phase5/runs/gguf-xs-3/smoke.jsonl  4275
+c725761d139508d3ce94478857cad56f184e3987463123f5867ec7591856487e  raw/ds4-1214-phase5/runs/gguf-xs-3/start-summary.json  14406
+92e0a1de4d268f37106699df187ec4cbbd9b62933e2b340e27a6dc38b1a77fad  raw/ds4-1214-phase5/runs/gguf-xs-3/token-savings.json  576
+9a4420de912abdf0c9575884cb3f7a998bd8fd6468b5f4a6a17b47c486d3387c  raw/ds4-1214-phase5/runs/gguf-xs-3/vram-late.txt  214
+e7c535871dd6b87fcdc45cba8040c9bdb013e5f26c23c3d182acbdcf3870c1f6  raw/ds4-phase5-preflight/exl3-29-1.thinking-on/start-summary.json  7072
+9d8d736386b7450c41139f9b4d71d8fa13c88a36103e13b8a5e372dd3ae2a3bf  raw/ds4-phase5-preflight/exl3-29-1/answers.jsonl  9095
+24766b4516dfb19bd9d165c0fac75325a9ae215240f64dc9f6918bd514aaa3ae  raw/ds4-phase5-preflight/exl3-29-1/start-summary.json  7130
+7803ab09f3ac3ae52d9ae6897c59d2b9e946dc7c738bd77aeb1c2104fb3b60e0  raw/ds4-phase5-preflight/gguf-xs-1.thinking-on/start-summary.json  7376
+535e2b4084dce8fe19f9aa743813075d0386d54f21cd3fd832aaabea9be31e15  raw/ds4-phase5-preflight/gguf-xs-1/answers.jsonl  9330
+2df0be0088342bb4fcf5843568b4b4ca08bda4ba1d0e2d4dd5ddeb49f84973f7  raw/ds4-phase5-preflight/gguf-xs-1/start-summary.json  7364
+91e59db2a4ba6cf3932710884961adba4ad435b4710d0448853cdcaab1a8feda  raw/ds4-phase5-preflight/preflight-report.md  7536
