@@ -35,8 +35,12 @@ DS4_OTHER = (("exl3-2.25", "turboderp"), ("exl3", "LibertAIDAI"), ("exl3-3.5", "
              # (unsloth's GGUFs of DeepSeek-V4.1-Flash-1214, Maya's n-gram tables, drafter and vision with them:
              #  maya.DS4_1214_UD - the ids the setup's own, maya_quants.DS4_1214_UD_QUANTS)
              *((f"1214-gguf-{k}", "unsloth") for k in ("iq1_s", "iq1_m", "iq2_xxs", "q2_k_xl", "iq3_xxs", "iq3_s",
-                                                         "q3_k_xl", "q4", "q8")))   # (all nine, smallest first:
+                                                        "q3_k_xl", "q4", "q8")),    # (all nine, smallest first:
                                                                                      #  maya.DS4_1214_UD_LISTED)
+             # (LibertAIDAI's EXL3 of the same model: the optional route beside Maya-XS - maya.DS4_1214_EXL3, the setup
+             #  id Q.DS4_1214_EXL3_QUANT's "deepseek-1214-exl3".  It was in maya's list and not here, so the page never
+             #  offered it and serve/test_model_api.py's cross-check of the two lists failed.)
+             (Q.DS4_1214_EXL3_QUANT[1], "LibertAIDAI"))   # (its key: "1214-exl3")
 GLM_EXL3 = ("EXL3-3.05bpw", "EXL3-4.05bpw")
 # (Qwen3.8-Flash-Next itself: unsloth's UD-IQ2_XS only - its other UD quants run on the same code but are not listed;
 #  the setup id: maya_quants.QWEN_UD_IDS[0])
