@@ -829,6 +829,13 @@ DS4_CONTEXTS = [32768, 65536, 131072, 262144, 524288, 1048576]
 DS4_DEFAULT_CONTEXT = 65536
 DS4_RECOMMENDED_CONTEXT = 262144
 DS4_KV_BYTES = 1126                                 # a position's caches on each GPU (~1.1 KB: FP4 KV, index keys)
+# (the one pack and backend with a measured limit beside that: the 1214 Maya-XS pack on AMD leaves the layer card
+# under the VRAM reserve its setup asked for at every context measured - 590-629 MiB free where 1024 is asked, at
+# 32768 already (docs/hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md §12), and a longer context puts more
+# experts on that card. Its caches are not the limit - 0.55 GB at 256K - so ds4_recommended_context cannot see it:
+# there the setup stops its recommendation here. Other backends, other DeepSeek packs, and a --context that is
+# asked for keep their own answer; see ds4_context_ceiling)
+DS4_HIP_SAFE_CONTEXT = {"1214-maya-xs": 32768}
 DS4_MODEL_NAME = "deepseek-v4.1-flash"
 DS4_SAMPLING, DS4_EFFORT = Q.MODEL_DEFAULTS["deepseek"]   # DeepSeek's own (its card; encoding.py's default: an
 #                                                           effort of 75)
@@ -10919,6 +10926,22 @@ def ds4_recommended_context(vram: float, ram: float, need: float, gpus: int = 1,
     return max(fits) if fits else (DS4_DEFAULT_CONTEXT if n == 1 else DS4_CONTEXTS[0])
 
 
+def ds4_context_ceiling(backend: str | None, quant: str) -> int | None:
+    """The context the setup recommends no further than on this pack and backend, or None: nothing measured limits
+    it. Only the 1214 pack on AMD has one (DS4_HIP_SAFE_CONTEXT), and there it is the VRAM reserve, not the
+    context's caches, that a longer context spends. It caps the recommendation only: a --context that is asked for
+    is kept, with a warning that says what it costs."""
+    return DS4_HIP_SAFE_CONTEXT.get(quant) if backend == "hip" else None
+
+
+def ds4_setup_context(vram: float, ram: float, need: float, gpus: int = 1, parallel: int = 1,
+                      backend: str | None = None, quant: str = "exl3") -> int:
+    """ds4_recommended_context as the setup offers it (and takes with --yes): held to ds4_context_ceiling."""
+    rec = ds4_recommended_context(vram, ram, need, gpus, parallel)
+    ceiling = ds4_context_ceiling(backend, quant)
+    return rec if ceiling is None else min(rec, ceiling)
+
+
 def ds4_model(quant: str = "exl3") -> dict:
     """The DeepSeek download as a MODELS entry (offer_download's form): every file, its size, sha256 and repo."""
     q = DS4_EXL3[quant]
@@ -11433,9 +11456,18 @@ def set_up_ds4(a, prev: dict) -> Path | None:
                                                  f" ({DS4_EXL3[quant]['by']}'s EXL3 quant at {DS4_EXL3[quant]['bits']} bits)"))
     vram = sum(g.get("vram_gb", 0) for g in pc["gpus"])
     par = getattr(a, "parallel", None) or int(flag_value(prev_args, "--parallel") or 1)   # (--parallel: kept)
-    rec = ds4_recommended_context(vram, mem_gb()[0], ds4_memory_gb(quant), len(pc["gpus"]), par)
+    ceiling = ds4_context_ceiling(pc.get("backend"), quant)
+    rec = ds4_setup_context(vram, mem_gb()[0], ds4_memory_gb(quant), len(pc["gpus"]), par, pc.get("backend"), quant)
     ctx = choose_context(a, prev_ctx, DS4_CONTEXTS, rec)
-    ok(f"context: {ctx} tokens" + (" (recommended for this PC's memory)" if ctx == rec else "") +
+    if ceiling is not None and ctx > ceiling:
+        warn(f"{Q.shown('deepseek', quant)} at {context_label(ctx)} on these AMD cards: the experts this pack keeps "
+             "in VRAM leave the layer card under the reserve its setup asked for - measured 590-629 MiB free where "
+             "1024 is asked, at 32768 already - so the desktop runs on what is left over; "
+             f"{context_label(ceiling)} is what has been measured here "
+             "(docs/hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md). Your context, your call")
+    why = ("the longest this pack holds its VRAM reserve for on these AMD cards" if ceiling is not None
+           else "recommended for this PC's memory")
+    ok(f"context: {ctx} tokens" + (f" ({why})" if ctx == rec else "") +
        (f", for each of {par} conversations at once (--parallel)" if par > 1 else ""))
     models = (Path(a.models_dir).expanduser().resolve() if a.models_dir else
               Path(inst["models_dir"]) if inst.get("models_dir") else ROOT.parent / "Maya-data" / "models")
@@ -16141,8 +16173,10 @@ def main() -> int:
     ap.add_argument("--gpu", type=int, help="run on this one GPU (CUDA: nvidia-smi; HIP: KFD topology order, on Windows hipInfo's)")
     ap.add_argument("--gpus", help=f"split the model's layers across these GPUs (up to {MAX_GPUS}), e.g. 0,1 or "
                                    "0,1,2,3")
-    ap.add_argument("--context", type=int, help=f"context length in tokens (default {DEFAULT_CONTEXT}; a setup flag: "
-                                                 "a start of an installed config keeps its own, see --config)")
+    ap.add_argument("--context", type=int, help=f"context length in tokens (the default is the model's: {DEFAULT_CONTEXT} "
+                                                 "for GLM-5.3-Flash and a start without it, 64K and up for DeepSeek, which "
+                                                 "is held to 32K for the 1214 pack on AMD; a setup flag: a start of an "
+                                                 "installed config keeps its own, see --config)")
     ap.add_argument("--parallel", type=int, choices=range(1, 9), metavar="N",
                     help="GLM-5.3-Flash, DeepSeek-V4.1-Flash, MiniMax-M3.1-Flash and Inkling 2 Mini: answer up to N "
                          "requests at once (1-8, default 1), kept in the config: they are decoded together, more "
@@ -16157,7 +16191,8 @@ def main() -> int:
                          "stopping before the download)")
     ap.add_argument("--vram-reserve-mib", type=int, metavar="N",
                     help="VRAM in MiB the expert pool leaves free on each GPU for the driver, the desktop and other "
-                         "programs (default 700; DeepSeek 600, MiniMax 1024, Hy4-Flash 715), kept in the config - given on a start "
+                         "programs (default 700; DeepSeek 600, MiniMax 1024, Hy4-Flash 715; an AMD setup writes 3072, "
+                         "or 1024 where the GPU shares its memory), kept in the config - given on a start "
                          "too, it is written into the config that starts")
     ap.add_argument("--mmap-experts", choices=["auto", "on", "off"],
                     help="DeepSeek: the experts VRAM does not hold - read in place from the files (auto, the default), "

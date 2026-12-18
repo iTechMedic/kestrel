@@ -392,6 +392,67 @@ class DeepSeekContext(unittest.TestCase):
             self.assertEqual(maya.choose_context(args(context=None), None, maya.DS4_CONTEXTS, 262144), 262144)
 
 
+class DeepSeekAMDContext(unittest.TestCase):
+    """The 1214 Maya-XS pack on AMD: its VRAM reserve, not its context's caches, is what a longer context spends
+    (measured on rig-01: 590-629 MiB free at 32768 where 1024 was asked, DEEPSEEK_1214_EXL3_VALIDATION.md §12), so the
+    setup stops its recommendation at 32768 there - only there: other backends, other DeepSeek packs and a --context
+    that is asked for keep their own answer."""
+
+    RIG = (32, 124, 121, 2)                            # (rig-01: 32 GiB card + 124 GB of RAM, the pack's 121 GB)
+
+    def test_only_that_pack_and_backend(self):
+        self.assertEqual(maya.ds4_context_ceiling("hip", "1214-maya-xs"), 32768)
+        for backend, quant in [("cuda", "1214-maya-xs"), ("intel", "1214-maya-xs"), ("hip", "1214-exl3"),
+                               ("hip", "maya-xs"), ("hip", "exl3"), (None, "1214-maya-xs")]:
+            self.assertIsNone(maya.ds4_context_ceiling(backend, quant), f"{backend}/{quant}")
+
+    def test_the_ceiling_caps_the_recommendation_alone(self):
+        """The memory's own answer is unchanged (256K's caches are 0.55 GB: they were never the limit); only the
+        recommendation the setup offers is held to the ceiling."""
+        self.assertEqual(maya.ds4_recommended_context(*self.RIG), 262144)             # (as measured by memory)
+        self.assertEqual(maya.ds4_setup_context(*self.RIG, backend="hip", quant="1214-maya-xs"), 32768)
+        self.assertEqual(maya.ds4_setup_context(*self.RIG, backend="cuda", quant="1214-maya-xs"), 262144)
+        self.assertEqual(maya.ds4_setup_context(*self.RIG, backend="hip", quant="1214-exl3"), 262144)
+        self.assertEqual(maya.ds4_setup_context(*self.RIG), 262144)                   # (no backend: nothing caps)
+        self.assertIn(maya.ds4_setup_context(*self.RIG, backend="hip", quant="1214-maya-xs"), maya.DS4_CONTEXTS)
+
+    def test_setup_path(self):
+        """set_up_ds4: on a HIP PC the 1214 pack is offered 32768 (which is what --yes takes), without a backend or
+        with another pack still 256K, and a --context above the ceiling comes through untouched - with the warning
+        that says what it costs."""
+        class Done(Exception):
+            pass
+
+        def run(backend, quant, context):
+            seen = []
+
+            def ask(a, prev, contexts, recommended):
+                seen.append(("rec", recommended))
+                return recommended if context is None else context
+
+            def stop_here(*args_):                       # (stops the run just after the context's own steps)
+                raise Done
+
+            with patch.object(maya, "check_pc", return_value={"gpus": [{"index": 0, "vram_gb": 32}],
+                                                              **({"backend": backend} if backend else {})}), \
+                    patch.object(maya, "mem_gb", return_value=(124, 120)), patch.object(maya, "choose_context", ask), \
+                    patch.object(maya, "step", lambda *a: None), patch.object(maya, "ok", lambda *a: None), \
+                    patch.object(maya, "warn", lambda *a: seen.append("warn")), patch.object(maya, "ds4_dir", stop_here):
+                try:
+                    maya.set_up_ds4(args(ds4_quant=quant, context=context, models_dir=None), {})
+                except Done:
+                    pass
+            return seen
+
+        self.assertEqual(run("hip", "1214-maya-xs", None), [("rec", 32768)])               # (the new default, no warning)
+        self.assertEqual(run("cuda", "1214-maya-xs", None), [("rec", 262144)])             # (other backends: unchanged)
+        self.assertEqual(run(None, "1214-maya-xs", None), [("rec", 262144)])
+        self.assertEqual(run("hip", "maya-xs", None), [("rec", 262144)])                   # (1017's pack on AMD: unchanged)
+        self.assertEqual(run("hip", "exl3", None), [("rec", 65536)])   # (230 GB of files in 124 GB: the memory's own
+                                                                        #  answer, 64K - a cap it is not under)
+        self.assertEqual(run("hip", "1214-maya-xs", 262144), [("rec", 32768), "warn"])      # (asked for: kept, and said)
+
+
 class QwenNames(unittest.TestCase):
     """unsloth's UD-IQ2_XS is the base Qwen3.8-Flash-Next, not CYBER-FROST: its name on screen has no "(CYBER-FROST)"
     (picker, Models page, chat header / Monitor label); CYBER-FROST's own names stay as they were."""
