@@ -720,5 +720,16 @@ each assertion line read, the 44 sort like this:
 | 1 | `ninja` not on PATH here |
 
 44 distinct, 4 of them product defects closed by this phase, none of them in the seventeen suites `publish.sh` gates
-on - and the serve package run at HEAD against the run with these fixes came back 13 failures without them, 8 with,
-0 caused: the 5 gone are the 4 above and the new link test, which fails on the pre-fix source by design.
+on. Both discovery packages were then re-run here, same interpreter and same two commands, at this candidate and at
+the published `47e8002f`: **`serve` 1634 tests 18F/1E → 1636 tests 14F/0E**, the 14 all the `jsonschema` family, the 5
+lines gone being the four defects above plus the `TCP_NODELAY` assertion, and the 2 tests gained being the new link
+tests; **`tools` 2119 tests 24F/9E → 2120 tests 24F/9E**. The first run of `tools` after the fix did carry one line
+more, 25F, and that line was the only thing that moved in either direction: `test_setup_ds1214_unsloth`'s
+`ModelsPage.test_rows_and_setup_command` pinned the 1214 page's rows *without* the EXL3 route, so it failed the
+moment the row was added. It now pins the row, its maker, its name and the id its setup command asks for - and says
+the same in one place in a test of its own, `test_the_exl3_route_is_a_row_of_its_own` - which is a contract that had
+to move with the change, not a behaviour regression; the package came back at the same 24F/9E with those two in it,
+one test more collected. Every other line in both packages is the same test failing for the same reason as at the
+published commit, the largest of them the `$TMPDIR` spelling family §7C left open
+(`test_their_table_file_on_disk_is_never_used` among them: it fails run alone and in the package alike, on
+`/private/var` against `/var`).

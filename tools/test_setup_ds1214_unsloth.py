@@ -217,13 +217,19 @@ class TablesStep(unittest.TestCase):
 
 
 class ModelsPage(unittest.TestCase):
+    """The 1214 rows as the Models page shows them, in its own order. Phase 7D found the page carrying every route of
+    this model except the EXL3 one - `maya.DS4_QUANTS` listed the quant, `model_pull.DS4_OTHER` did not - so the EXL3
+    row is part of what this pins, not an exception to it."""
+
     def test_rows_and_setup_command(self):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
         cat = {r["id"]: r for r in model_pull.catalog(tmp, {}, {"backend": "cuda"}, [86], other_sizes={})}
         rows = [r["id"] for r in cat.values() if r.get("section") == model_pull.DS4_1214_SECTION]
         xs = ["deepseek-1214-maya-xs"] if maya.ds4_maya_published("1214-maya-xs") else []   # (Maya-XS first once pinned)
-        self.assertEqual(rows, xs + [Q.setup_id("deepseek", k) for k in maya.DS4_1214_UD_LISTED])   # (all nine, smallest first)
+        exl3 = Q.setup_id("deepseek", maya.DS4_1214_EXL3)
+        #  the nine unsloth rows smallest first, and the EXL3 route after them: it is a pack of this model, listed
+        self.assertEqual(rows, xs + [Q.setup_id("deepseek", k) for k in maya.DS4_1214_UD_LISTED] + [exl3])
         for k in maya.DS4_1214_UD:
             ident = Q.setup_id("deepseek", k)
             self.assertEqual((cat[ident]["by"], cat[ident]["group"]), ("unsloth", "other"))
@@ -232,6 +238,20 @@ class ModelsPage(unittest.TestCase):
             self.assertEqual(cmd[cmd.index("--model") + 1], Q.setup_id("deepseek", k))
             self.assertNotIn("--ds4-quant", cmd)
         self.assertGreater(model_pull._other_sizes().get("deepseek-1214-ud-iq1_m", 0), 280)   # (140 + 161 tables)
+
+    def test_the_exl3_route_is_a_row_of_its_own(self):
+        """The row the page was missing: its own maker, its own name, and a setup command that asks for the id the
+        setup resolves - the route is optional, but a page that hides it is how it stayed untested."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cat = {r["id"]: r for r in model_pull.catalog(tmp, {}, {"backend": "cuda"}, [86], other_sizes={})}
+        exl3 = Q.setup_id("deepseek", maya.DS4_1214_EXL3)
+        self.assertIn(exl3, cat)
+        self.assertEqual((cat[exl3]["by"], cat[exl3]["group"]), ("LibertAIDAI", "other"))
+        self.assertEqual(cat[exl3]["name"], "DeepSeek V4.1 1214 · EXL3 2.9 bpw")
+        cmd = model_pull.setup_command(exl3, {})
+        self.assertEqual(cmd[cmd.index("--model") + 1], exl3)
+        self.assertNotIn("--ds4-quant", cmd)
 
 
 if __name__ == "__main__":
