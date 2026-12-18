@@ -4168,8 +4168,12 @@ class Service:
 
     # -------------------------------------------------------------- the Models page (serve/models.py)
     def models_root(self) -> Path:
-        """Where the configs are: beside this server's own (maya.py's folder)."""
-        return Path(self.config_path).parent if self.config_path else ROOT
+        """Where the configs are: beside this server's own (maya.py's folder), as the folder it really is.  A delete
+        note records the config it means by its real path (models.delete_plan works every path out that way), so a
+        root reached through a link has to read as the same folder here, or the note names a config "not one of these
+        configs" and the model the page deleted stays on the disk."""
+        where = Path(self.config_path).parent if self.config_path else ROOT
+        return where.resolve()
 
     def models_info(self) -> dict:
         """The configs the setup wrote, the running one marked, each with its engine settings; whether a switch or a

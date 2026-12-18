@@ -334,6 +334,35 @@ class Files(Base):
         gone = {Path(it["path"]) for it in M.delete_plan(self.root, path)["items"]}
         self.assertEqual(gone, {(self.model / "UD-Q4_K_XL" / n).resolve() for n in (PART1, PART2)} | {cal.resolve()})
 
+    def test_the_same_folder_reached_through_a_link(self):
+        """One folder, one spelling: a models folder reached through a link IS that folder.  A config spells its files
+        as it was given them, and the plan works every path out to the folder it really is - so spelled through the
+        link it has to name the same files, and the delete has to delete them (it said "files: true" and left them)."""
+        quant_files(self.model)
+        quant_files(self.model, "UD-IQ2_M")
+        path, cfg = setup_config(self.root, self.models)
+        setup_config(self.root, self.models, "UD-IQ2_M")
+        cal = Path(cfg["installer"]["cal_file"])
+        cal.parent.mkdir(parents=True, exist_ok=True)
+        cal.write_text("measured\n", encoding="utf-8")
+        (self.model / "UD-Q4_K_XL" / "other.gguf").write_bytes(b"GGUF")
+        # (a file in its folder that another model runs from: the folder itself stays, its own parts go)
+        uses = dict(cfg, args=["--serve", "--model", str(self.model / "UD-Q4_K_XL" / "other.gguf")])
+        (self.root / "maya-qwen4.json").write_text(json.dumps(uses), encoding="utf-8")
+        link = self.d / "root-link"
+        try:
+            link.symlink_to(self.root, target_is_directory=True)
+        except OSError as e:                                    # (a filesystem without links: nothing to spell twice)
+            self.skipTest(f"this filesystem makes no symbolic links: {e}")
+        spelled = M.delete_plan(link, link / path.name)
+        self.assertTrue(spelled["ok"], spelled["why"])
+        self.assertEqual({(Path(it["path"]), it["what"]) for it in spelled["items"]},
+                         {(Path(it["path"]), it["what"]) for it in M.delete_plan(self.root, path)["items"]})
+        out = M.delete(link, link / path.name, files=True)
+        self.assertTrue(out["freed"] > 0)
+        left = [str(p) for p in [(self.model / "UD-Q4_K_XL" / n) for n in (PART1, PART2)] + [cal] if p.exists()]
+        self.assertEqual(left, [], "these are still on the disk, though the delete said it deleted them")
+
     def test_the_files_its_engine_opens(self):
         """The setup's own list (tools/qwen4moe_setup.py model_files): the part --ple stands in for is not one."""
         first = quant_files(self.model)

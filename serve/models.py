@@ -2171,7 +2171,9 @@ def delete_plan(root: Path, path: Path) -> dict:
     cfg = read(path)
     me = _res(path)
     others = [(p, read(p)) for p in config_paths(root) if _res(p) != me]
-    refs = [(p.name, runs_from(c)) for p, c in others]
+    #  one spelling: a config spells its paths as it was given them, so a models folder reached through a link reads
+    #  as another folder than the one the plan resolved.  Every path here is the folder it really is.
+    refs = [(p.name, [r for r in map(_res, runs_from(c)) if r is not None]) for p, c in others]
     # (their folders, and what they run from: a link in one of them into this model's files keeps those)
     homes = [(p.name, h.parent) for p, h in ((p, _res(pack_of(c))) for p, c in others) if h is not None]
     homes += [(n, r) for n, rs in refs for r in rs]
@@ -2246,7 +2248,8 @@ def delete_plan(root: Path, path: Path) -> dict:
                     cal = None
                 if cal is not None and cal.is_file() and _within(cal, folder) and not users(cal):
                     add(cal, "calibration")
-            for f in pack_shards(pack) + (qwen4moe_files(cfg) if family(cfg) == "qwen4moe" else []):
+            for f in [f for f in map(_res, pack_shards(pack) + (qwen4moe_files(cfg) if family(cfg) == "qwen4moe" else []))
+                      if f is not None]:                                # (the same folder, however its config spelled it)
                 u = users(f)
                 if u:
                     held.setdefault(tuple(u), []).append(f)
@@ -2381,7 +2384,9 @@ def leftovers(root: Path) -> dict:
     pack Maya built is in it), "hub" (downloaded from the Hugging Face Hub), "modified"}], "bytes"}: what no model here
     runs from, largest first."""
     project, home = _res(root), Path.home().resolve()
-    refs = [r for p in config_paths(root) for r in runs_from(read(p))]
+    #  (as in delete_plan: what a model runs from, by the folder it really is - else a folder a model does run from
+    #   looks unused here, and deleting a leftover would delete a running model's file)
+    refs = [r for p in config_paths(root) for r in map(_res, runs_from(read(p))) if r is not None]
     dirs, items = models_dirs(root), []
 
     def entries(d: Path) -> list:

@@ -1713,6 +1713,37 @@ class DeletePage(Served):
         self.assertTrue(self.cfg.exists())
         self.assertFalse((self.d / M.DELETE_FILE).exists())
 
+    def test_a_models_folder_reached_through_a_link(self):
+        """One folder, one spelling.  A models folder reached through a link is that folder: a config spells its paths
+        as it was given them, while a delete note and a leftover's path are worked out to the folder they really are.
+        Read as two folders, the note's config is "not one of these configs" - the model the page deleted stays - and
+        a model's own files look unused, which is the direction that deletes something that should not be deleted."""
+        link = self.d.parent / (self.d.name + "-link")
+        try:
+            link.symlink_to(self.d, target_is_directory=True)
+        except OSError as e:                                    # (a filesystem without links: nothing to spell twice)
+            self.skipTest(f"this filesystem makes no symbolic links: {e}")
+        os.environ["MAYA_RESTART_ON_UPDATE"] = "1"
+        with mock.patch.object(Service, "_restart_into"):
+            s, _ = self.req("POST", "/api/models/delete", {"file": self.cfg.name, "then": self.other.name})
+        self.assertEqual(s, 202)
+        self.svc.config_path = str(link / self.other.name)      # (the next server, given the folder through the link)
+        self.svc.finish_delete()
+        self.assertFalse(self.cfg.exists(), "its config is still there: the note named a folder the server did not know")
+        self.assertFalse((self.d / M.DELETE_FILE).exists())
+        self.assertEqual(self.svc.deleted["deleted"], self.cfg.name)
+        # ... and what a model runs from is no leftover, spelled either way: read as another folder, its files would be
+        # offered up as what nothing here uses, and the page's "delete this leftover" would delete a model's weights
+        l = glm_quant(self.d, "Maya-L", models=self.d / "models")
+        cfg = json.loads(l.read_text(encoding="utf-8"))
+        spelled = json.loads(json.dumps(cfg).replace(str(self.d), str(link)))    # (its own paths, through the link)
+        self.assertNotEqual(spelled, cfg)                                  # (the spelling did change somewhere in it)
+        l.write_text(json.dumps(spelled), encoding="utf-8")
+        folder = str((self.d / "models" / "GLM-5.3-Flash").resolve())
+        with mock.patch.object(M, "LEFTOVER_MIN", 500):
+            for root in (self.d, link):                                    # (the folder named as itself, or through it)
+                self.assertNotIn(folder, [i["path"] for i in M.leftovers(root)["items"]], root)
+
     def test_leftovers_from_the_page_only(self):
         models = self.d / "models"
         glm_quant(self.d, "Maya-S", models=models)            # (the folder stays known: a config downloaded into it)
