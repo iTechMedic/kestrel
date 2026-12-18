@@ -562,3 +562,147 @@ Two lines for whoever next edits `docs/RELEASE-CHECKS.md`: those two commands ca
 searched), which is why `publish.sh` runs them by path instead; and the line names no interpreter, while `jsonschema`
 and `gguf-py` both have to be present before 12 of these tests mean anything. The runbook's
 `~/venvs/kestrel-test/bin/python` is that interpreter, and `setup.py` provides both packages.
+
+The four delete tests are the ones with a product question in them, and §16 is the arm that answers it: they came
+back a finding, on Linux as well as here, and are fixed.
+
+## 16. 7D as run (2026-12-18): the seven on a stock install, the reserve at both settings, the build, and what 7D found
+
+Publication stayed on hold for this. What the rig ran is the **sanitized replay** of this line as it stood before the
+fixes below - `57a17af2` in the rig's clone, from a bundle, which is `757f5916` here with the raw evidence folded out
+and the host's paths left out of it: the same commits in the same order, the tree a user would get. It is *not* the
+published `development` branch, and nothing here should be read as a fresh install from GitHub (that stays §12's open
+item). Everything ran in `$R=~/phase7d`: its own clone, its own ROCm 10.1 build, its own pack, its own config, its own
+port. The weights are hard links into `~/models`, and all five still share the inode of their production originals;
+`00-production-before.txt` and `05-production-after.txt` carry name, inode, size and mtime of every production file
+before and after - nothing moved. The tree shows 265 GiB, of which **921 MB are its own bytes**; the rest are
+production's, reached by link. The rig's root: 185 GiB free, 91 % used.
+
+Evidence: `$R/evidence/20261218T060341Z-7d1/` (7D-1: the build, the binary's digest, the seven) and
+`20261218T062854Z-7d2/` (the four starts; `03-comparison.txt` is the table below as it was folded).
+
+### 7D-1: acceptance B closed - a stock install answers the seven
+
+The stock path - `kestrel.sh --setup --backend hip --model deepseek-1214-maya-xs --gpus 0,1 --models-dir $R/models
+--context 32768 --port 8392 --no-start --yes` - then the seven functional prompts through `ds4-scored-run.py --smoke`:
+
+| prompt | what it asks | as answered | ok |
+| --- | --- | --- | --- |
+| reason | reasoning over a scientific question | 1954 reasoning chars, 502 produced, `stop` | ✓ |
+| coding | a `weekdays(…)` function | `def weekdays` present, `length` at its 256 budget | ✓ |
+| tools | the weather, with a tool and no result | **1 tool call**, finish reason `tool_calls` | ✓ |
+| vision | describe a picture | 128 tokens, `picture_from` inside `$R/kestrel/tools/hardware-validation` - the arm's own copy, not the folder it was linked from | ✓ |
+| facts | the three longest rivers | answered, `stop` | ✓ |
+| multi | a second turn that leans on the first | answered (`pixel`) | ✓ |
+| toolret | the tool's answer fed back | restated: 340 prompt tokens carried it, 14 produced, `stop` | ✓ |
+
+The same start answered all forty frozen items (40/40 in 205 s, 72 s to ready), `pack_modified: false`, no
+`GPUReclaim` fallback line in its engine log, and the engine it started was the one this arm built - `e2e834d00ab5…`,
+which is what `--expect-sha` holds it to.
+
+### 7D-2: the reserve asked at 3072, and at 1024
+
+One pack, one engine binary, two configs that differ in one argument (`00-header.txt` carries the `diff`: the single
+line `"3072"` → `"1024"`), four independent starts in ABBA order, six timed items plus the seven prompts in each.
+
+| asked | the engine's own reading at the memory plan | floor of free VRAM over the run | experts on the layer card | experts on the APU helper | helper GTT | `MemAvailable` floor | decode tok/s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 3072 (a, d) | **3036 MiB free**, both starts | **2729 MiB**, both | 2687 of 15744 · 20.15 GB | 13057 · 93.2 of 98.0 GB | 87.0 GiB | 14.42 / 12.69 GiB | 90.7 / 90.8 |
+| 1024 (b, c) | **1178 MiB free**, both starts | **871 MiB**, both | 2960 · 22.09 GB | 12784 · 91.3 GB | 85.2 GiB | 13.01 / 12.87 GiB | 92.7 / 92.8 |
+
+In the order §14 asked:
+
+* **The build constant reproduces.** `ds4: CUDA0: 3036 MiB of VRAM free with everything loaded (the reserve 3072 MiB)`
+  in all three starts made at 3072 - 7D-1's among them - inside 7B's 3010-3036. The 36 MiB over the ask is a constant
+  of the build, not a fluctuation; that is the test §14 set, and it holds.
+* **The reserve is a sizing target, not a floor a run stays above.** At the memory plan both asks are honoured - 3036
+  against 3072, 1178 against 1024 - and across the requests both fall by the *same* 307 MiB (3036 → 2729, 1178 → 871).
+  The engine says what it does about that: *"CUDA0 keeps 192 MiB free beside the 1024 MiB reserve (measured on this
+  PC: the start and the requests allocate that much after the memory plan)"* - a line it prints at 1024 and not at
+  3072, because at 3072 it considers the ask to cover the extra. Two things follow, and both are measured now: the
+  extra it measured (192) is smaller than what these starts allocated (307), and neither setting is met during a
+  run. Asking 3072 does not keep 3072 free; it sizes where the layers and experts go.
+* **What the bigger ask buys, and what it costs.** 273 experts move off the layer card to the APU helper - 1.94 GB by
+  the engine's own `experts 20.15 GB` → `22.09 GB`, +1.8 GiB of helper GTT - and decode costs 2.0 tok/s, 2.1 %.
+  `MemAvailable` stayed at 12.69 GiB or above in all four, nothing was OOM-killed, no allocation failed, no
+  `GPUReclaim` fallback line appeared, and `pack_modified` was false in every start.
+* **The limits of this reading.** Six items per start, not forty. These floors are therefore *not* the same
+  measurement as §12's 590-629 MiB - that is where a run through all forty items at 1024 asked lands - and the two
+  must not be quoted against one another. Ready times (48-93 s) spread with page-cache warmth, not with the reserve.
+  `peaks.gpureclaim_gib` is a counter, not this start's allocation, and is not compared across phases.
+* **The decision left here, with the number known.** 3072 stays the AMD default: it is what the safety story of §6 and
+  §12 assumes, and its cost is now measured at 2 %. AMD's default could go to 1024 and recover that 2 % - it was
+  stable here too - but on a shorter run than the one that found the shortfall, so that is the owner's call rather
+  than this phase's. What is no longer supportable is any claim that the reserve is held *during* a run, at either
+  setting; `maya.py:832`'s note and the setup's ceiling warning now say what was measured instead of the EXL3 arm's
+  figures, which is what §15's correction asked for.
+
+### 7D-3: the build, timed - §2's row 7B could not fill
+
+One clean HIP build from a clean clone, then reused by every start above: configure to linked engine **7 min 10 s**
+(`build-hip/CMakeCache.txt` 01:03:55.14 → `build-hip/maya-ds4` 01:11:05.20, 151 objects); the whole setup 17 min 59 s
+(`real`: build, pack, vision tower, config). `MAYA-BUILD.json`: `backend hip`, `src 2cf39a70fed5ffe5`, **archs
+`gfx1151` and `gfx1201`**, `rocm /opt/rocm-10.1`, `gpu_ids [0, 1]`, `targets [maya-ds4]`; the offload list compiled
+for also carries the bundled `gfx1100`. Compiler AMD clang 24.0.0git (ROCm llvm `d6f6cb69`). Against the
+`MAYA-BUILD.json` 7B kept from the `47e8002f` build: the same two archs and the same ROCm line, at a commit four
+phases later.
+
+### 7D-4: skipped, on storage
+
+185 GiB free against ~280 GiB of pinned GGUF, and `~/models` is production's. What this would have added over 7B-2 is
+the single-command end-to-end path and 264 GiB of continuous transfer; the parts that could fail - pin verification,
+a shard interrupted and resumed from the bytes it had, the digest of the resumed file - are measured in §12.
+
+### What 7D found, and what changed because of it
+
+1. **The Models page never offered DeepSeek-V4.1-Flash-1214's optional EXL3 route.** `maya.DS4_QUANTS` carries
+   `1214-exl3`; `serve/model_pull.py`'s `DS4_OTHER` did not, so the page showed no row for it and the repo's own
+   cross-check of the two lists - `serve/test_model_api.py`, `OtherQuantsTest.test_the_setup_lists_match` - failed on
+   Linux and macOS alike. The row is in, with its maker; the test passes, and `setup_command` sends it as
+   `--model deepseek-1214-exl3`, the id the setup already resolves (`Q.DS4_1214_EXL3_QUANT`).
+2. **One folder, one spelling - §15's hypothesis, now a finding.** On a models folder reached through a link - a
+   migrated home, `~/models -> /Volumes/models`, macOS's `/var` - a config spells its paths as it was given them
+   while the delete note and the plan work every path out to the folder it really is. Read as two folders, three
+   things go wrong: the model the page deleted is never deleted (`finish_delete` answers "not one of these configs"
+   and drops the note), a delete of a quant's files replies `files: true` and leaves its GGUF parts on the disk,
+   and - the direction that matters - a model's own folder reads as a leftover nothing uses, which the page then
+   offers up for deletion. `delete_plan` and `leftovers` now resolve what a config runs from, and
+   `Service.models_root()` returns the folder rather than the spelling of it. Two tests:
+   `serve/test_models.py`'s `test_a_models_folder_reached_through_a_link` and `serve/test_qwen4moe_models.py`'s
+   `test_the_same_folder_reached_through_a_link`. Both fail on the pre-fix source with exactly these symptoms and
+   pass after. A sentinel arm - the fixture holding external files, a sibling quant's files and a second config as
+   watchers, run on macOS and on the rig, with the root spelled as itself and through a link - showed that nothing
+   outside the model's own set was ever touched: once the folder was recognised at all the defect was always
+   *under*-delete with a success reply, never over-delete.
+3. **The harness mistook its own wrapper for a production engine.** Four starts refused with `refusing to start: an
+   engine is already running - pid … systemd-run … --pack …/maya-ds4`. `systemd-run --wait`, `sudo`, `timeout` and a
+   shell's `-c` carry the child's argv - the pack path among it - and outlive the exec, so the loose reading of
+   "whatever argv names the pack is an engine" refused a start on account of the command line it was itself running
+   under. The gate now exempts only this run's own ancestry from that loose clause: another process with the same
+   argv, unrelated to us, still stops the start, and a process that calls itself a Maya engine is refused wherever it
+   sits. `test-ds4-scored.py` covers all three cases.
+4. **`test_sse_sets_tcp_nodelay` (`4 != 1`) was a test, not a defect.** `getsockopt` hands back a whole int and macOS
+   reports a set `TCP_NODELAY` as 4 where Linux reports 1; the assertion now asks for what it means - the option set -
+   and passes on both.
+
+### 7D's test accounting: the 52, by ID
+
+§15 left "52 reported, 43 categorized". `raw/macos-cpu-suite-20261218/discover-serve-and-tools.log` holds 52 FAIL and
+ERROR **lines** for **44 distinct tests**: `StructuredResponses.test_invalid_output_never_leaks_as_a_delta_and_usage_is_retained`
+is reported 8 times and `test_maya_hip…test_report_rocm_path_inside_and_outside_home` twice - a failure and its
+teardown error. `failures-by-kind.txt` counts those lines in its headings (25 + 21 + 5 + 1 = 52) while naming 45
+entries, one id under two headings; every one of the 44 is named there. The 43 were §15's prose rows, collapsed. With
+each assertion line read, the 44 sort like this:
+
+| count | heading |
+| --- | --- |
+| 22 | a raw `mkdtemp` path compared with the canonical one - macOS keeps `$TMPDIR` under `/var`. One more than §15's 21: `test_setup_qwen4moe.Backends.test_a_pc_with_no_usable_gpu_is_a_cpu_pc` asserts `/private/var/… != /var/…` and was filed under OTHER. §7C's portable-fixture rule (`Path(tempfile.mkdtemp()).resolve()`) is still the cure, still open |
+| 4 | **product defects**: the three delete/switch tests above plus `test_the_setup_lists_match`. Fixed here; they pass |
+| 7 | `jsonschema` not installed on this interpreter: the server's 400 carrying the `pip install` line is the designed answer |
+| 6 | `gguf-py` not fetched in this checkout - the five `unittest.test_*` import errors plus `test_ds4_drafter_from_gguf`'s; `setup.py` brings both |
+| 5 | tests that read one platform: `test_setup_intel…test_integrated_refused`, `test_setup_ik2_small` ×2 (`KeyError: 'inkling-2-small-iq1_s-mix'` - the page gates Inkling to AMD/Linux, correctly), `test_maya_hip` ×2 (its report line says `linux` while `## System` says macOS). All five pass on the Linux rig, which is what makes them test defects and not gaps |
+| 1 | `ninja` not on PATH here |
+
+44 distinct, 4 of them product defects closed by this phase, none of them in the seventeen suites `publish.sh` gates
+on - and the serve package run at HEAD against the run with these fixes came back 13 failures without them, 8 with,
+0 caused: the 5 gone are the 4 above and the new link test, which fails on the pre-fix source by design.
