@@ -516,3 +516,49 @@ file - is already measured in §12.
 `$R`; the layer card reports under 256 MiB free at a layer card; an engine start exceeds its §6 budget. **Rollback**
 is §7's, with §12's numbers in mind: the staging tree's own bytes are 26.6 GiB at most, deleting links frees nothing,
 and the evidence directory is kept.
+
+## 15. The CPU release checks on this Mac (2026-12-18): what fails here, and under what heading
+
+`docs/RELEASE-CHECKS.md:28` gives the two commands a release manager always runs:
+
+```
+python -m unittest discover -s serve -p "test_*.py" -t .
+python -m unittest discover -s tools -p "test_*.py"
+```
+
+Both were run from a clean clone of `3b2957d5`, on macOS (Darwin arm64), with the system `python3` - no test venv, no
+ROCm, no CUDA, and this checkout has never run `setup.py`. They do not come out green here, and it matters what each
+failure is before anyone calls it a blocker:
+
+| count | what the failure is | heading |
+| --- | --- | --- |
+| 21 | a test compares a path against what `mkdtemp` returned, and `$TMPDIR` on macOS lives under `/var`, which is a link to `/private/var`: the code's answer is canonical, the test's is not | test defect, macOS only |
+| 7 | `structured output requires jsonschema (python -m pip install jsonschema)`: the server answers 400 with the pip line, which is what it is meant to do; this interpreter has never installed `setup.py:33`'s list | the checkout is not set up |
+| 5 | `llama.cpp's gguf-py was not found: run setup.py` - a clone does not carry `third_party/llama.cpp`, `setup.py:862` fetches it; they are reported as errors and the run exits non-zero although what they mean is "not applicable yet" | the checkout is not set up |
+| 4 | serve's delete and switch tests: a file that should be gone is still there, and `Service.deleted` was never set at all | hypothesis, needs a Linux arm |
+| 3 | `test_maya_hip` reads ROCm paths and `test_qwen4moe_hw_scripts` got `not on PATH: ninja` | needs a GPU toolchain |
+| 3 | `test_setup_intel` expects `integrated GPU: not supported` and gets the earlier macOS guard's answer; `test_setup_ik2_small` asks the models page for a row (`inkling-2-small`) this machine's page does not carry | platform-blind tests, needs a Linux arm |
+
+Totals: serve 1634 tests, 18 failures and 1 error, 133 skipped; tools 2119 tests, 24 failures and 9 errors, 90
+skipped. Every one of the 52 was reproduced in the development worktree at the same commit, so none of them is
+something a clean checkout hides, and none of them is in the seventeen checks `publish.sh` gates on: all seventeen
+passed on this machine inside the rehearsal, including the two added this phase.
+
+The 21 are one family - the same family as the two folders closed at `maya.py:11807` and `maya.py:11808 - and the fix
+each time is one line at the fixture (`Path(tempfile.mkdtemp()).resolve()`), which is what `test_setup_ds4.py` already
+does and what `test_maya_own_quants.py` now does. They are worth doing in one pass: a contributor on a Mac cannot get
+a green suite until they are, and a suite that cannot go green on a contributor's machine is how its failures stop
+being read.
+
+The 4 are the only ones with a product question in them. `finish_delete` (`serve/server.py:4335`) takes the path out
+of the note and uses it as it stands, with nothing resolving it, so on a root that is a link the file it means may not
+be recognised - the same shape as the pack-folder defect, one layer up. It is a hypothesis, not a finding: on Linux
+`$TMPDIR` is not a link, so the four tests pass there and nothing has been shown about a real install. What would
+settle it is one arm of the four delete tests run against a model directory reached through a link, on the rig, where
+`~/models` is a real path - and if a user's home is a link, that is not a hypothetical path.
+
+Two lines for whoever next edits `docs/RELEASE-CHECKS.md`: those two commands cannot see the six suites under
+`tools/hardware-validation/` (`test-khv-scored.py` and friends are not importable names, and the folder is not
+searched), which is why `publish.sh` runs them by path instead; and the line names no interpreter, while `jsonschema`
+and `gguf-py` both have to be present before 12 of these tests mean anything. The runbook's
+`~/venvs/kestrel-test/bin/python` is that interpreter, and `setup.py` provides both packages.
