@@ -154,8 +154,9 @@ You need Docker, an aider clone and a Kestrel server serving DeepSeek-V4.1-Flash
 
 ```sh
 git clone https://github.com/Aider-AI/aider.git && cd aider
-git apply ~/kestrel/bench/aider-polyglot/aider-kestrel.patch
-cp ~/kestrel/bench/aider-polyglot/{kestrel-50.txt,kestrel-model-settings.yml,run-kestrel.sh} .
+K=../kestrel         # (your Kestrel checkout, wherever it is: this aider clone was made beside it)
+git apply $K/bench/aider-polyglot/aider-kestrel.patch
+cp $K/bench/aider-polyglot/{kestrel-50.txt,kestrel-model-settings.yml,run-kestrel.sh} .
 git clone https://github.com/Aider-AI/polyglot-benchmark tmp.benchmarks/polyglot-benchmark
 docker build --file benchmark/Dockerfile -t aider-benchmark:jest29 .
 

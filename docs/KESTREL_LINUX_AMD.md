@@ -115,6 +115,36 @@ The setup checks the PC, builds the engines for both GPUs (`gfx1201` and `gfx115
 160 GB of EXL3 files plus DeepSeek's Engram tables) and asks before it starts, builds the model's pack and writes the
 config file it then starts from (its path is printed at the end).
 
+### DeepSeek-V4.1-Flash-1214 · Maya-XS (the newer checkpoint, Kestrel's own quant)
+
+The same two cards run the 1214 checkpoint in Maya's GGUF quant - 278 GB in five shards (its two Q6_K Engram
+tables are shards 4 and 5), plus the DSpark drafter (4.25 GB) and the vision tower (0.97 GB): about 264 GiB on the
+SSD, with 121 GB of VRAM + RAM holding the model. On the forty scored items it graded 37/40, the same as
+LibertAIDAI's EXL3 quant of the same checkpoint, in three starts each
+([the comparison](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md)).
+
+```sh
+./kestrel.sh --setup --backend hip --model deepseek-1214-maya-xs --gpus 0,1 --context 32768
+```
+
+Three things differ from the 1017 route, and they are measurements, not taste:
+
+- **Context: 32768, and nothing longer.** This pack fills the R9700 with experts, and free VRAM at load measured
+  590-629 MiB where `--reserve-mib 1024` asks for 1024 - the reserve is already short *at* 32768, and a longer
+  context moves more experts onto that card. The setup offers 32768 for this pack on AMD and warns if a longer
+  `--context` is asked for; 65536 stays barred on this PC until the reserve holds
+  ([the measurement](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md), and
+  [the earlier run at 65536](hardware-validation/DEEPSEEK_1214_65K_VALIDATION.md), whose §6 explains why that
+  phase did not raise the context further - the shipped figure came down to 32768 afterwards).
+- **The §5 tuning block is EXL3's.** `--mmap-experts`, `--ssd-cache` and the engine's own split carry a GGUF pack;
+  the `*_EXL3` settings and `EXL3_WMMA` do nothing here, and `KESTREL_DS4_HELPER` / `KESTREL_DS4_HELPER_GB` /
+  `KESTREL_DS4_WARM_CAP_GB` are written by the setup for this route by itself.
+- **Where the experts land is part of the result.** `--vram-experts 1.0` (the default) and `0.7` each reproduce
+  themselves start after start exactly, but differ from each other in 4 of 7 greedy prompts: comparing two runs
+  means naming the placement and the binary as well as the model. `--vram-experts 0.7` is also the supported cure
+  when the reserve warning will not go away (7372 MiB free here, no warnings), as is the learned keep-aside file
+  the engine writes after a second start.
+
 ## 5. The tuned config
 
 Stop Kestrel (Ctrl+C), open the config file the setup wrote and set its `"args"` and `"env"` to these. Paths in

@@ -68,6 +68,11 @@ The plan below is the investigation that preceded it; this is the state after th
 Plus `docs/hardware-validation/` (8 reports + 157 raw artefacts, 3.5 MB), `docs/HARDWARE_TEST_RUNBOOK.md`
 and the five validation reports, all untracked.
 
+> **These two `/tmp` files are history, not an instruction.** Both patches' payloads are merged in this tree
+> (`include/maya/core/glm_p2p_slots.hpp`, `tests/glm_p2p_slots_test.cpp`, `tools/test_r9700_strix_regressions.py`,
+> `tools/hardware-validation/`), and the `/tmp` copies themselves were never in git. Where §3 says "re-apply the
+> corrective patch", read it as what was done at the time; nothing needs re-applying from `/tmp` today.
+
 **Method note that matters below**: diffs must be taken against the merge-base `c3aeeefd`, not between
 `HEAD` and `upstream/main`. The latter conflates our fork's own 125 commits with upstream deletions —
 that is how the `MAYA_MM3_HAS_MMQ` blocks came to look "removed by upstream" (§5.4).

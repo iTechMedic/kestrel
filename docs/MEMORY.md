@@ -38,7 +38,8 @@ experimental RX 9060 XT (`gfx1200`), RX 6700 XT (`gfx1031`), RX 6800 / 6900 (`gf
 | | EXL3 3.5 bpw (LibertAIDAI) | 461 ¹ | 280 | **320** | NVIDIA, AMD (x86-64) |
 | | Abliterated Mix-128G (orcarouter) | 275 ¹ | 114 | **128** | NVIDIA, AMD |
 | | Abliterated Mix-256G (orcarouter) | 397 ¹ | 236 | **256** | NVIDIA, AMD |
-| **DeepSeek-V4.1-Flash-1214** | UD-IQ1_S (unsloth) | 284 ¹ | 123 | **160** | NVIDIA, AMD |
+| **DeepSeek-V4.1-Flash-1214** | **Maya-XS** (Kestrel's quant) | 283 ¹ | 121 | **128** | NVIDIA, AMD |
+|  | UD-IQ1_S (unsloth) | 284 ¹ | 123 | **160** | NVIDIA, AMD |
 |  | UD-IQ1_M (unsloth) | 301 ¹ | 140 | **160** | NVIDIA, AMD |
 |  | UD-IQ2_XXS (unsloth) | 327 ¹ | 166 | **192** | NVIDIA, AMD |
 |  | UD-Q2_K_XL (unsloth) | 361 ¹ | 200 | **224** | NVIDIA, AMD |
@@ -138,7 +139,10 @@ Q4_K_M (AngelSlim) is a 105 GB model file with the same table; all of its expert
 - **GLM-5.3-Flash** keeps its context in RAM and it is small (about 0.2 GB at the default 32K): longer contexts barely
   change the numbers above.
 - **DeepSeek, MiniMax and Qwen** default to 64K. Longer contexts need more memory; the setup only offers the ones your PC
-  can hold.
+  can hold. One exception, measured: **DeepSeek-V4.1-Flash-1214 · Maya-XS on an AMD card** is offered **32768**, because
+  its experts leave the layer card short of the VRAM reserve the setup asks for even there (590-629 MiB free where
+  1024 is asked) and a longer context moves more experts onto that card - its context's own caches are not the limit
+  (0.55 GB at 256K). An explicit `--context` is kept, with a warning that says what it costs.
 - **Hy4-Flash** needs more VRAM the longer the context: the setup picks the context that fits the card (4K to 1M).
 - **Hy4-Flash on a Strix Halo / Gorgon Halo (Linux):** the memory is one, so a size that fits it sits in the GPU's memory whole and no expert is computed on the CPU. The engine keeps 8 GB (or a tenth of the memory, if that is more) free for the system: a **64 GB** Halo holds **Maya-XS** whole, a **96 GB** one **Maya-M**, a **128 GB** one **Maya-L** (each up to a 256K context; the 128 GB one holds Maya-L to 1M), a 192 GB one every size at every context. A larger size still runs: the experts the memory does not hold are computed on the CPU or read from the SSD, slower. Linux must let the GPU take that much of the memory: see [AMD_MAYA.md](AMD_MAYA.md#hy4-flash-on-a-strix-halo--gorgon-halo).
 

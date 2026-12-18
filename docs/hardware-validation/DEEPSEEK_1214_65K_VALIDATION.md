@@ -117,6 +117,14 @@ with no established causal link to GLM H4.
 
 ## 6. Memory, and why context stays at 65536
 
+> **Read this section against what came after it.** This phase ran at 65536 and did not raise the context beyond
+> it; the scored comparison that followed (`DS4_1214_ACCURACY_PLAN.md`, and §12 of
+> `DEEPSEEK_1214_EXL3_VALIDATION.md`) found the 1024 MiB reserve violated at 65536 in both quants **and** at
+> 32768 (590-629 MiB free at the layer card). What this PC supports for this pack is therefore **32768**, with
+> 65536 barred until the reserve holds - "stays at 65536" below means "not beyond 65536", which is no longer the
+> shipped figure.
+
+
 With the default `--vram-experts 1.0` the 1214 pack at 65536 leaves the R9700 **below** its own reserve:
 966-986 MiB free where `--reserve-mib 1024` asks for 1024, three `short of the ... reserve` warnings per
 start, free VRAM down to 765 MiB as requests ran. The engine's supported cure is the learned

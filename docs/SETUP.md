@@ -16,6 +16,12 @@ It first asks which model to set up:
   you already have;
 - **GLM-5.3 (744B)** - Maya's own Maya-XS GGUF (`--model glm-5.3-maya-xs`) or unsloth's UD-IQ2_M GGUF (`--model GLM-5.3-UD-IQ2_M`), on the same engine; [its page](GLM53.md);
 - **GLM-5.3-Flash** - Project Maya's GGUF quants (or turboderp's EXL3 quants), from one GPU up; the steps below;
+- **DeepSeek-V4.1-Flash-1214** - the newer checkpoint, in [Maya's own GGUF quant](https://huggingface.co/peasantsmith/DeepSeek-V4.1-Flash-1214-Maya-GGUF)
+  (`--model deepseek-1214-maya-xs`, 283 GB, 121 GB of VRAM + RAM, no Hugging Face token) or unsloth's nine GGUFs or
+  LibertAIDAI's EXL3 at 2.9 bits (`--model deepseek-1214-exl3`, 414 GB with DeepSeek's own 1214 Engram tables): the
+  same steps as 1017 below, [its page](MODELS.md#deepseek-v41-flash-1214-in-unsloths-ggufs) - and on AMD with two
+  GPUs, read
+  [the rig's 1214 notes](KESTREL_LINUX_AMD.md) first, since its context is held to 32768 by a measured VRAM reserve.
 - **DeepSeek-V4.1-Flash-1017** - [LibertAIDAI's EXL3 quant at 2.9 bits](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-2.9bpw)
   (211 GB) or [at 3.5 bits](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1017-EXL3-3.5bpw) (258 GB, about
   280 GB of VRAM and RAM; `--ds4-quant exl3-3.5`, its own folder; a second quant hard-links the Engram tables from the
