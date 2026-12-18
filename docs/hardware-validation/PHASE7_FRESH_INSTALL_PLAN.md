@@ -48,7 +48,7 @@ Timings that are measured on this rig (they set 7B's budget); the rest is infere
 | step | measured |
 |---|---|
 | engine `READY` per start | 48.3–63.2 s (`DEEPSEEK_1214_65K_VALIDATION.md` §4) |
-| one scored start (40 items, 32768, thinking off) | 168.6–174.5 s of answers; six starts in 22 min 47 s (`DEEPSEEK_1214_EXL3_VALIDATION.md:470`) |
+| one scored start (40 items, 32768, thinking off) | 168.6–174.5 s of answers; six starts in 22 min 47 s (`DEEPSEEK_1214_EXL3_VALIDATION.md:480`) |
 | pack build from 264 GiB of GGUF | ~1 min (setup step 6) |
 | HIP build of `maya-ds4` for two archs | still not measured at this commit: 7B's setup step reported `HIP engine already compiled` (`03-setup.log:21`), the build having been made earlier in the same arm |
 | first-start DSpark speed calibration (second load) | 5–30 min (inference: `maya.py:11237-11238`, `8730-8736`) |
@@ -63,15 +63,16 @@ For any DeepSeek route the setup's recommended context is `ds4_recommended_conte
 (`maya.py:831`), i.e. 0.55 GiB at 262144 across both cards. On this rig the model needs 121 GB of 156 GB,
 leaving 35 GB of spare, so the filter never binds: **pressing Enter, or `--yes`, writes
 `--max-context 262144` into the config** — eight times the 32768 the settled decision keeps, on a pack
-whose published rule is "`65536` stays barred" (`DEEPSEEK_1214_EXL3_VALIDATION.md:607`) and "the
+whose published rule is "`65536` stays barred" (`DEEPSEEK_1214_EXL3_VALIDATION.md:617`, and §15.2 for what that bar
+turned out to be a property of) and "the
 production-supported context; §12's reserve blocker rules 65536 out" (`DS4_1214_ACCURACY_PLAN.md:93`).
 The recommendation is blind to the thing that actually bars 65536 here: the VRAM reserve, which is not a
 function of KV bytes.
 
 **Blocker class — the published docs disagree with each other about the safe context.**
-`DEEPSEEK_1214_65K_VALIDATION.md:118` is titled "Memory, and why context stays at 65536" and `:129` says
+`DEEPSEEK_1214_65K_VALIDATION.md:122` is titled "Memory, and why context stays at 65536" and `:133` says
 context "was **not** raised beyond 65536"; `DS4_1214_ACCURACY_PLAN.md:11,93` and
-`DEEPSEEK_1214_EXL3_VALIDATION.md:602-607` say 32768 and bar 65536. Both documents are published at the tip
+`DEEPSEEK_1214_EXL3_VALIDATION.md:612-617` say 32768 and bar 65536. Both documents are published at the tip
 with no supersession note, and the 65K one is what a reader hits first for this model.
 
 **Blocker class — nowhere in the public AMD documentation is there a 1214 install command.**
@@ -97,7 +98,7 @@ end to end, ends up with the other model at the context we bar.
 **Limitation — the reserve a stock install writes is outside every measured point.**
 For discrete-plus-APU AMD cards the setup writes `--reserve-mib 3072` (`hip_reserve_mib` `maya.py:1398-1404`,
 written at `maya.py:11250-11253`); every validated 1214 run used 1024. Measured free VRAM at load on this rig:
-590–629 MiB at 32768 (`DEEPSEEK_1214_EXL3_VALIDATION.md:602-603`) and 966–986 MiB at 65536 with three
+590–629 MiB at 32768 (`DEEPSEEK_1214_EXL3_VALIDATION.md:612-613`) and 966–986 MiB at 65536 with three
 `short of the … reserve` warnings per start (`DEEPSEEK_1214_65K_VALIDATION.md` §4). Ask for 3072 and the
 engine must keep ~2.4 GiB more aside, so it lands in a placement no run of ours describes — and on this pack
 placement decides greedy output, exactly and reproducibly (§5, `--vram-experts 1.0` → `0.7` moves four of
@@ -278,21 +279,22 @@ interval's lower edge) rather than 37/40; any change detected under `~/models`, 
 | File | Change |
 |---|---|
 | `maya.py:832-838` | `DS4_HIP_SAFE_CONTEXT = {"1214-maya-xs": 32768}` with the measurements that justify it |
-| `maya.py:10929-10942` | `ds4_context_ceiling(backend, quant)` and `ds4_setup_context(...)`: the recommendation is capped, `ds4_recommended_context` itself untouched (the memory's own answer stays what it is) |
+| `maya.py:10944-10968` | `ds4_context_ceiling(backend, quant)`, `ds4_context_measured(...)` and `ds4_setup_context(...)`: the recommendation is capped, `ds4_recommended_context` itself untouched (the memory's own answer stays what it is) |
 | `maya.py:11459-11471` | the DeepSeek setup step offers/takes the capped recommendation on AMD, warns when the context in hand is above it, and says why the number it prints is what it is |
 | `maya.py:16176-16196` | `--context` and `--vram-reserve-mib` help no longer quote one model's default as if it were everyone's |
 | `tools/test_maya_quants.py:395-453` | `DeepSeekAMDContext`: the ceiling's reach (one pack, one backend), that it caps only the recommendation, and the setup path - new default, unchanged neighbours, an asked-for 262144 kept with the warning |
 | `docs/KESTREL_LINUX_AMD.md:118-145` | the 1214 · Maya-XS section the AMD page lacked: the command, the 32768 rule with its numbers, which §5 settings a GGUF pack ignores, and placement as part of a result |
-| `docs/hardware-validation/DEEPSEEK_1214_65K_VALIDATION.md:118-125` | §6 read against what came after it: 32768 is the shipped figure, 65536 barred |
+| `docs/hardware-validation/DEEPSEEK_1214_65K_VALIDATION.md:124-136` | §6 read against what came after it: 32768 is the shipped figure, 65536 an opt-in with its scope named |
 | `docs/MEMORY.md:41,141-145` | the missing 1214 · Maya-XS row (283 GB / 121 GB / **128**), and the one measured exception to "DeepSeek defaults to 64K" |
 | `docs/SETUP.md:19-24` | the 1214 route in the setup's own model list, with the AMD caveat named |
 | `docs/AMD_RDNA4.md:3-5`, `README.md:266,267,300-301` | "one GPU, text input, ROCm 7" → two GPUs, pictures, ROCm 7 or newer; the disk row stops counting the vision tower twice; Intel Arc stated as the experiment it is |
 | `bench/aider-polyglot/README.md:157-159`, `docs/UPSTREAM_INTEGRATION_PLAN.md:71-74` | no `~/kestrel` path in the aider flow; the `/tmp` corrective patch marked history, not an instruction |
 
 **Where those ranges stand now (Phase 8B, 2026-12-18).** Phase 8B corrected the context guidance this table describes,
-and the code moved: `DS4_HIP_SAFE_CONTEXT` and its comment sit at `maya.py:833-847`, `ds4_context_ceiling` at
-`maya.py:10938-10944`, the setup's step at `maya.py:11484-11500`, and `docs/KESTREL_LINUX_AMD.md`'s 1214 section runs
-118-155. One string quoted below, and in §10, is no longer what the setup prints: Phase 8A measured that this pack
+and the code moved: `DS4_HIP_SAFE_CONTEXT` with `DS4_HIP_MEASURED_CONTEXT` and their comments sit at
+`maya.py:833-853`, `ds4_context_ceiling` at `maya.py:10944-10952` with `ds4_context_measured` at `10955-10960`, the
+setup's step at `maya.py:11497-11531`, and `docs/KESTREL_LINUX_AMD.md`'s 1214 section runs
+118-159. One string quoted below, and in §10, is no longer what the setup prints: Phase 8A measured that this pack
 holds that reserve at *neither* context, so the line the user reads says "what this pack has been measured at on these
 AMD cards", and the warning for a longer `--context` now names the 65536 measurement and the scope it carries
 (`PHASE8A_1214_LONG_CONTEXT.md` §9, §10). Nothing about the ceiling changed: 32768, this pack, this backend only.

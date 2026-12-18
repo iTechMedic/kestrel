@@ -111,9 +111,13 @@ a single supported flag (`--vram-experts 1.0` -> `0.7`, 923 fewer experts in VRA
 helper's pool) moves four of seven answers, and each setting reproduces itself exactly start after start.
 Start-to-start parity therefore requires the placement itself to be identical. This contradicts the
 placement-invariance note in `src/ds4/ds4_gguf.cu:459-467` (measured on Maya-S, Strix Halo) for this
-model/quant/box combination. It does **not** establish the cause of the 1017 EXL3 start-to-start
-divergence (Phase 1, `~/ds4-smoke-f8cbd3e0/`): that remains recorded separately, still a hypothesis,
-with no established causal link to GLM H4.
+model/quant/box combination. What it does say about the other start-to-start splits is only that placement
+moves output on this box - which is the mechanism Phase 1 measured on the 1017 EXL3 pack, where every
+divergent pair sat on a named layer-split difference (2.25 bpw, context 262144, three prompts sent as raw
+token ids), and it is not GLM H4. What stays open in each is the residue: Phase 1's one prompt at token 3,
+and this checkpoint's EXL3 form, whose divergence has no placement difference under it at all. The four
+observations, and which evidence belongs to which, are lined up in
+`DEEPSEEK_1214_EXL3_VALIDATION.md` §15.1.
 
 ## 6. Memory, and why context stays at 65536
 
@@ -169,10 +173,16 @@ numbers above, not higher.
 
 1. R9700 VRAM reserve for the 1214 pack at 65536 with default `--vram-experts`: either let the learned
    late-file do its work in a production-shaped run (it was frozen here on purpose) or ship a pinned
-   `--vram-experts`; do not raise context before one of them is in place.
+   `--vram-experts`; do not raise context before one of them is in place. [Phase 8C: "do not raise context"
+   was read against the 1024 ask these starts used, and the reserve is a sizing target rather than a floor -
+   Phase 8A read this pack's GGUF form to the top of a 65536 window at the 3072 this box ships, with no
+   warning line (`PHASE8A_1214_LONG_CONTEXT.md` §3, §5, and `DEEPSEEK_1214_EXL3_VALIDATION.md` §15.2). The
+   keep-aside work this item asks for is still worth doing; it is no longer the gate on 65536.]
 2. Greedy placement dependence on the 1214 GGUF path (§5) vs `ds4_gguf.cu:459-467`; re-measure before any
    parity claim for a two-GPU 1214 deployment.
-3. 1017 EXL3 start-to-start divergence: still open, still uncoupled from H4.
+3. EXL3 start-to-start divergence: still open, still uncoupled from H4 - and it is two observations, not one:
+   Phase 1's on turboderp's 1017 pack at 2.25 bpw, and this checkpoint's LibertAIDAI 2.9 bpw pack in
+   `DEEPSEEK_1214_EXL3_VALIDATION.md` §9 and §14, which is the one a 1214 release note has to respect.
 4. Page-cache pressure: 283 GB of IQ1_S + Q6_K tables against 124 GiB of RAM leaves ~13 GiB of
    `MemAvailable` at steady state; the 1214 pack should not share this box with other RAM-heavy work.
 5. D1's in-vivo GLM check still needs a GLM engine build: the rig's integration build has

@@ -141,8 +141,13 @@ Q4_K_M (AngelSlim) is a 105 GB model file with the same table; all of its expert
 - **DeepSeek, MiniMax and Qwen** default to 64K. Longer contexts need more memory; the setup only offers the ones your PC
   can hold. One exception, measured: **DeepSeek-V4.1-Flash-1214 · Maya-XS on an AMD card** is offered **32768**, because
   its experts leave the layer card short of the VRAM reserve the setup asks for even there (590-629 MiB free where
-  1024 is asked) and a longer context moves more experts onto that card - its context's own caches are not the limit
-  (0.55 GB at 256K). An explicit `--context` is kept, with a warning that says what it costs.
+  1024 is asked, 2516-2729 MiB where the 3072 this box ships is asked) - and it is that reserve, not the context's own
+  caches (0.55 GB at 256K), that caps the recommendation. A longer window is not what spends the memory: 32768 → 65536
+  costs 4 MiB of the plan and moves 7 of 15744 experts *off* the layer card, and the GGUF pack has been read to the top
+  of 65536 at 3072 on one box, one conversation at a time ([Phase 8A](hardware-validation/PHASE8A_1214_LONG_CONTEXT.md)).
+  What a full prompt waits at 65536 (46.3 s against 25.5 s at 32768) is that prompt's own read, not the window's cost. An
+  explicit `--context` is kept either way, with a warning that names the cost where it is measured - and, past 65536,
+  says nothing has been measured there.
 - **Hy4-Flash** needs more VRAM the longer the context: the setup picks the context that fits the card (4K to 1M).
 - **Hy4-Flash on a Strix Halo / Gorgon Halo (Linux):** the memory is one, so a size that fits it sits in the GPU's memory whole and no expert is computed on the CPU. The engine keeps 8 GB (or a tenth of the memory, if that is more) free for the system: a **64 GB** Halo holds **Maya-XS** whole, a **96 GB** one **Maya-M**, a **128 GB** one **Maya-L** (each up to a 256K context; the 128 GB one holds Maya-L to 1M), a 192 GB one every size at every context. A larger size still runs: the experts the memory does not hold are computed on the CPU or read from the SSD, slower. Linux must let the GPU take that much of the memory: see [AMD_MAYA.md](AMD_MAYA.md#hy4-flash-on-a-strix-halo--gorgon-halo).
 

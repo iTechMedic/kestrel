@@ -317,9 +317,11 @@ prefill tokens/s, `d` decode tokens/s, `N>M` is prompt tokens over completion to
   those, and it needs inference runs, which this phase was not authorised to add.
 * This is not the GLM H4 finding and must not be filed with it: H4 is start-to-start greedy divergence in the GLM
   window/peer-hop path, a different model and different code, in
-  `docs/upstream-drafts/H4-start-to-start-greedy-divergence.md`.  It is also not Phase 1's 1017 EXL3 note:
-  different pack, different quant, different drafter.  It is a third, separate observation, on this pack only, and
-  it blocks any release claim that the EXL3 route is deterministic under greedy sampling.
+  `docs/upstream-drafts/H4-start-to-start-greedy-divergence.md`.  It is not Phase 1's 1017 note either: that was
+  turboderp's 2.25 bpw of the 1017, read at 262144 as three prompts sent as raw token ids, and every divergent pair
+  of it sits on a placement difference the phase could name.  §15.1 sets the four observations side by side; this is
+  the one of them with no measured correlate at all, and it bars any release claim that this route is deterministic
+  under greedy sampling.
 
 ## 10. `tokenizers<1`: what it works around, and how far it reaches
 
@@ -385,17 +387,25 @@ Inferred, and labelled as such wherever it appears:
   about thinking-on behaviour.  Single rig, single ROCm build, thinking budget 400 as production sets it.  The plan
   it was run from, `DS4_1214_ACCURACY_PLAN.md`, is now annotated as executed.
 * Release blockers, in the order they cost someone time:
-  1. §9, and now at corpus scale in §14: greedy output of the EXL3 route is not repeatable start to start - 21 of
-     40 items changed text across three starts where the GGUF changed none - and the cause is unknown.  Decided on
-     2026-12-17 to be a **documented limitation of that route rather than a release gate**, since the shipped route
-     is GGUF and its output was byte-identical in every start: it does not block a release.  What it does bar,
-     unchanged: any release note describing EXL3 greedy output as reproducible, and any parity test on this route
-     that is not placement-and-start aware.  §9's determinism probe remains the cheap way to split the causes, and
-     it needs inference runs nobody has authorised.
+  1. §9, and now at corpus scale in §14: greedy output of **this** route - the 1214 EXL3 2.9 bpw - is not repeatable
+     start to start: 21 of 40 items changed text across three starts where the GGUF changed none, and the cause is
+     unknown.  It rests on this document's own starts, not on Phase 1's note about the 1017: different pack, quant,
+     drafter, context and instrument, and Phase 1's every divergent pair had a placement difference to point at
+     (§15.1).  Decided on 2026-12-17 to be a **documented limitation of that route rather than a release gate**, since
+     the shipped route is GGUF and its output was byte-identical in every start: it does not block a release.  What it
+     does bar, unchanged: any release note describing EXL3 greedy output as reproducible - two EXL3 packs of two
+     different makers diverged start to start - and any parity test on this route that is not placement-and-start
+     aware.  §9's determinism probe remains the cheap way to split the causes, and it needs inference runs nobody has
+     authorised.
   2. The 1024 MiB reserve is violated at 65536 in **both** quants: 729 MiB free on the engine's own account (EXL3
      run1) against 765 MiB for the GGUF, and as low as 593 MiB in the external sampler (§6).  The context stays
      32768 in production until the learned late reserve is verified with `MAYA_DS4_LATE_FILE` un-frozen - the same
-     caveat Phase 2 ends on, now seen on a second quant.
+     caveat Phase 2 ends on, now seen on a second quant.  [Phase 8C, §15.2: what this item bars is a property of the
+     1024 ask, and a HIP setup on this box writes 3072 (`hip_reserve_mib`).  Phase 8A read the pack's **GGUF** form to
+     the top of a 65536 window at 3072 with no reserve warning at all; the reserve held at neither context, so it was
+     never the thing separating the two settings.  None of that reaches this route: the EXL3 pack has run at 65536 only
+     at 1024 asked, warnings and all (§6), never at the reserve this box ships - so 65536 on the EXL3 pack is
+     unmeasured, not barred, and 32768 stays what the setup recommends either way.]
   3. `GPUReclaim` is **not** an engine blocker - this document's first draft mis-classified it, and §8 now does
      the arithmetic.  The counter reads 1.62x `MemTotal`, the engine credits it only up to what `MemAvailable`
      leaves out less what processes and the cards hold, and all twelve starts of both phases reported the same
@@ -605,7 +615,12 @@ draft, as §9 insists: different model, different code, and here greedy at 32768
   leave 1024 MiB at this window either; the engine logs a warning and loads.  So the run was safe because the stop
   floor held and nothing swapped, not because the reserve was met: it is unmet at both contexts.  That is why 32768
   stays the shipped context and 65536 stays barred - the shortfall has to be closed at the engine or the layout, not
-  merely warned about.
+  merely warned about.  [Phase 8C, §15.2: that shortfall closes at neither context and at neither ask, because the
+  reserve is a sizing target - Phase 8A read 2515.6 MiB free at 32768 and 2511.6 MiB at 65536 with 3072 asked, the two
+  distances 556 and 560 MiB apart by 4 MiB, with the window's top answered and no warning line in the log.  "Barred"
+  belonged to the 1024 ask this box does not ship with.  What survives is narrower and still true here: nobody has
+  started this pack's EXL3 form at 65536 at the reserve this box ships, so on this route the longer window is
+  unmeasured, and 32768 stays what the setup recommends.]
 * **The counter's mechanism has a name now.**  Before the first start the driver printed `GPUReclaim` at 223 GiB with
   *nothing* running, and the meminfo fields accounted for 35.8 of 125.0 GiB, with total process RSS at 0.24 GiB.
   The missing ~89 GiB is the driver's TTM page pool, pinned by this box's kernel command line
@@ -680,3 +695,80 @@ byte-identical after the run, which is the check that what ran is what is in the
 holds the freeze run's validation answers, not model output.  The driver refuses to start on an engine whose sha256
 is not the one it names, refuses to reuse a start directory that holds evidence, stops at a free-VRAM floor of
 256 MiB, and stops if a start reports the pack changed under it.
+
+## 15. Phase 8C: what the divergence claim, and the 65536 bar, were actually about (2026-12-18, no engine run)
+
+Two sentences in this line's documents said more than the evidence under them says.  Both were found by reading the
+published sentence back against the run it cites, not by measuring anything: no engine was started to write this
+section, and no figure in it is new.
+
+### 15.1  "The 1017 EXL3 divergence" is not this route's divergence
+
+`DEEPSEEK_1214_65K_VALIDATION.md` §5 and §8, and this document's §9, all hold a start-to-start divergence open as one
+item, and `PHASE8A_1214_LONG_CONTEXT.md` §9's blocker list named the 1017 one where the claim that a release note has
+to respect is settled on the 1214 one.  They are four observations, of three packs, in two quant families, at three
+contexts, asked with three different instruments:
+
+| observation | pack, quant, drafter | context | instrument | did the placement move between the starts? | what is unsettled |
+|---|---|---|---|---|---|
+| GLM golden / `--bench --compare` (`NUMERICAL_PARITY.md`, filed as H4) | GLM Maya-S24 GGUF | 32768 | the repository's ten golden requests | **yes**: `vram_slots` 10 753-10 795, CUDA0 free at load 3 110-3 394 MiB | nothing.  Every mismatch sits on a budget difference and the one pairing with equal `vram_slots` was token-identical; the code is GLM's, not DS4's |
+| Phase 1 | **turboderp's 1017 EXL3 at 2.25 bpw**, DSpark drafter with its experts at 2 bits | **262144** | three prompts (`facts`, `write`, `reason`) sent as raw token ids, **no chat template**, 64 tokens | **yes**, and named: CUDA1 owned layers 9-39 in start 1 and 7-39 in starts 2 and 3, residency 8015/9085/9201, budget 108.7 vs 120.1 GB | why starts 2 and 3 split at token 3 of one prompt on the same layer split at different residency.  The learned files were ruled out by handing start 3 start 1's exact bytes back |
+| Phase 2, `DEEPSEEK_1214_65K_VALIDATION.md` §5 | 1214 Maya-XS GGUF (IQ1_S experts) | 65536 | seven templated prompts, two placements | moved on purpose: `--vram-experts` 1.0 vs 0.7, 923 experts | nothing.  Each placement reproduces itself byte for byte and the flag moves 4 of 7 answers |
+| this document, §9 and §14 | **LibertAIDAI's 1214 EXL3 at 2.9 bpw**, DSpark drafter with its experts at 4 bits | 65536 (§9), 32768 (§14) | seven templated prompts, then the frozen forty items, three starts per arm | **no**: plan lines identical, 1116 experts in CUDA0 in all three, `pack_modified false` in all six corpus summaries | the cause.  Nothing measured separates the starts |
+
+Read that way the four are not one finding with four sightings: two are placement dependence with a correlate named,
+one is placement dependence with an unexplained remainder, and one - this route - is divergence with no correlate at
+all.  Consequences for how the line describes them:
+
+* the release blocker belongs to the **1214 EXL3 2.9 bpw** route, and Phase 1's 1017 figures neither establish nor
+  excuse anything about it: another maker's quant at another bitrate, a drafter quantised 2 bits against 4, four times
+  the context, and three prompts read as token ids without the chat template this route answers through;
+* Phase 1's note is not "still a hypothesis", which is how `DEEPSEEK_1214_65K_VALIDATION.md` §5 called it: the
+  dependence it measured is real and its mechanism is the one Phase 2 produced on command with one flag.  What is
+  hypothesis there is the remainder, one prompt's token 3;
+* the bar on release wording is unchanged and stays wide - two EXL3 packs, from two makers, diverged start to start -
+  but a reader checking it needs the right evidence for the right route: §9 and §14 for the 1214, Phase 1's record for
+  the 1017.
+
+Phase 1's figures are re-read from its own record (`~/ds4-smoke-f8cbd3e0/`: three start directories, `ids.json`, the
+copied pack) and from the pack its config named, `~/models/DeepSeek-V4.1-Flash-1017-EXL3-2.25bpw/maya-ds4`.  Phase 8C
+re-read them; it did not re-measure them, and Phase 1's raw answer texts are not committed evidence.
+
+### 15.2  Which reserve barred 65536, and what has been read at which ask
+
+This document's blocker 2 and §14's memory bullet both concluded "32768 shipped, 65536 barred", and
+`DS4_1214_ACCURACY_PLAN.md` §4 called 32768 "the production-supported context" on the strength of them.  Each was true
+of the reserve those starts asked for, which is not the one an AMD setup writes here: `hip_reserve_mib` gives a mixed
+discrete + APU box **3072** and reserves 1024 for the Linux APU-only case, and every run that produced the bar asked
+`--reserve-mib 1024`.
+
+| source | context | reserve asked | least free VRAM, layer card | `short of the … reserve` lines | what it read |
+|---|---|---|---|---|---|
+| §6 (three EXL3 starts, plus the GGUF on the same binary) | 65536 | 1024 | EXL3 729 MiB on the engine's account, 593 in the sampler; GGUF 765 MiB | 3 per start, both quants | seven prompts answered on both quants, warnings and all |
+| §14 (the forty items, both arms) | 32768 | 1024 | EXL3 590 MiB, GGUF 627-629 MiB | yes: "the engine logs a warning and loads" | forty items per arm, three starts each |
+| `PHASE7_FRESH_INSTALL_PLAN.md` §16, §18 | 32768 | 3072 and 1024 | 2516-2729 MiB at 3072; 466-871 MiB at 1024 | none at 3072 | forty items at both asks, in four starts |
+| `PHASE8A_1214_LONG_CONTEXT.md` §3, §5 | 32768 and 65536 | 3072 | 2515.61 MiB at 32768; 2511.60-2511.62 MiB at 65536 | **0 in all seven engine logs** | this pack's GGUF form to 99.4 % of a 65536 window, retrieval exact at 1 %/50 %/98 %, past the window refused with 400 rather than cut |
+
+Three things come out of lining those up, and they are the wording the line now carries:
+
+* **The reserve holds at no context on this pack, at either ask.** With 3072 asked the run's floor is 556 MiB under
+  the ask at 32768 and 560 MiB under at 65536 (`PHASE8A` §9); with 1024 asked it is 395-434 MiB under at 32768 (§14)
+  and 259-431 MiB under at 65536 - the GGUF's 765 MiB, the engine's own 729 for the EXL3 and the sampler's 593 inside
+  the same start (§6).  It is a sizing target: asking more moves experts to the APU helper.  So "65536 stays barred
+  until the reserve holds" described a condition 32768 fails by the same amount, and it separated nothing.
+* **Doubling the window is not what spends memory.** The measured bill for 32768 → 65536 on this pack is 4 MiB of the
+  plan, 7 experts of 15 744 *off* the layer card and 96 MiB in the engine's own keep-aside row (whose location is
+  inferred, `PHASE8A` §7).  What takes the time is the prompt: 46.3 s to the first token of a 65 090-token request
+  against 25.5 s of a 32 331-token one is 2.0x the tokens in 1.8x the time, i.e. a *faster* prefill per token at the
+  top of the bigger window.  A document that puts those two numbers in one sentence about "longer contexts" invites
+  the reader to charge the 20 s to the window; the setup's warning now separates them.
+* **65536 is measured for one form of this pack and not for the other.** Phase 8A's reading is the GGUF pack's, at
+  3072, one conversation at a time, and the setup honours `--context 65536` with that scope named.  This document's
+  subject - the EXL3 pack - has run at 65536 only at the 1024 ask (§6) and never at the reserve this box ships, so
+  `ds4_context_ceiling` caps the recommendation for the 1214 GGUF pack alone and `DS4_HIP_MEASURED_CONTEXT` puts the
+  farthest start anything has had at 65536: past that the setup says nothing is measured, which is the honest sentence
+  about 131072 on either form of this pack.
+
+What Phase 8C ran is CPU-only: `tools.test_setup_ds4`, 120 tests, five of them new on these two boundaries and on the
+two warnings not being interchangeable, plus the publication gate's suites and the three frozen corpora through their
+real loader.  Nothing here quotes a number that section did not already have.

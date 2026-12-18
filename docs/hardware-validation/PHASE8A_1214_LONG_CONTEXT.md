@@ -358,15 +358,15 @@ now measured rather than argued:
 - The 590-629 MiB figures are starts run with `--vram-reserve-mib 1024`
   (`DEEPSEEK_1214_EXL3_VALIDATION.md:82`, both quants, `MAYA_DS4_LATE_FILE=none` pinning the keep-aside), and those
   starts printed `short of the 1024 MiB reserve` warnings — three per start in `DEEPSEEK_1214_65K_VALIDATION.md` §4.
-  **This box ships 3072** (`maya.py:1413-1420`: mixed discrete + APU keeps 3072; 1024 is for Linux APU-only), and at
+  **This box ships 3072** (`maya.py:1420-1426`: mixed discrete + APU keeps 3072; 1024 is for Linux APU-only), and at
   3072 **no start at either context printed a single
   `WARNING` line** — zero in all seven engine logs, counted.
 - "A longer context moves more experts onto that card" (`maya.py:843`, and the same reading in
-  `ds4_context_ceiling`'s docstring at `maya.py:10937-10941`) is **backwards at this reserve**: 32768 → 65536 moved
+  `ds4_context_ceiling`'s docstring at `maya.py:10945-10951`) is **backwards at this reserve**: 32768 → 65536 moved
   7 experts *off* the layer card (2687 → 2680 of 15744, 20.15 → 20.10 GB) onto the helper, and cost the plan 4 MiB.
 - "Until the reserve holds" describes a condition that **neither context meets, by the same amount**: with 3072
   asked, the run's floor is 556 MiB below the ask at 32768 and 560 MiB below it at 65536 — the reserve is a sizing
-  target, as §18 established and as the setup's own warning says (`maya.py:11483-11488`). Doubling the window moved
+  target, as §18 established and as the setup's own warning says (`maya.py:11513-11516`). Doubling the window moved
   that shortfall by 4 MiB. Nothing failed at either distance.
 
 **Recommended default: 32768 stays the recommended context, and 65536 stops being described as unmeasured.** Not a
@@ -380,7 +380,7 @@ is 15.68 GiB — on 124 GiB of RAM that spends most of its free space page-cachi
    better recommendation — but its comment's "A longer context puts more experts on that card" must go or be
    corrected to the measured direction, and `ds4_context_ceiling`'s "it is the VRAM reserve … that a longer context
    spends" needs the 4 MiB attached.
-2. The setup warning (`maya.py:11483-11488`) should stop saying 32768 "is what has been measured here" without more:
+2. The setup warning (`maya.py:11508-11519`) should stop saying 32768 "is what has been measured here" without more:
    65536 is measured now, on this pack and reserve, single sequence, with the numbers in §3 and §5. A user who asks
    for 65536 should be told what it costs — 4 MiB of plan, 20 s of extra prefill on a full prompt, nothing else
    measured — not that nobody has run it.
@@ -395,7 +395,9 @@ records what landed where.
 
 **Blockers this phase does not touch** — listed because they are release blockers, not because Phase 8A opened them:
 §17's 7D-4 (one `--setup` pulling all 264 GiB, still waiting on ~300 GiB of free storage rather than on any plan,
-and with no measured throughput for the pull); the 1017 EXL3 start-to-start divergence; the D1 in-vivo GLM check,
+and with no measured throughput for the pull); the EXL3 start-to-start divergences - Phase 1's on turboderp's 1017
+pack at 2.25 bpw, and this checkpoint's LibertAIDAI 2.9 bpw pack, which is the one a 1214 release note has to respect
+(`DEEPSEEK_1214_EXL3_VALIDATION.md` §9, §14, and §15.1 for how the two were conflated); the D1 in-vivo GLM check,
 which still needs a `maya-glm` build the rig's integration tree does not produce; and the greedy placement
 dependence of the 1214 GGUF path (`DEEPSEEK_1214_65K_VALIDATION.md` §5), which two-GPU 1214 deployments still have
 to pin in a release note.
@@ -417,10 +419,10 @@ records where the four findings and the one extra claim landed, and what was che
 | §9's finding | where it landed |
 |---|---|
 | 1. the ceiling comment's "a longer context puts more experts on that card" | `maya.py:842-844` now says the measured direction: 32768 → 65536 costs 4 MiB of the plan and moves 7 of 15744 experts *off* the layer card, at a faster prefill per token |
-| 1b. `ds4_context_ceiling`'s docstring | `maya.py:10939-10943` carries the same two figures and the pointer here |
-| 2. the setup warning's "is what has been measured here" | `maya.py:11485-11496`: 65536 named as measured, its cost named (4 MiB, ~20 s to the first token of a full prompt), and its scope spelled out - this pack's GGUF form, ROCm 10.1, R9700 + 8060S, the 3072 MiB reserve, P2P off, one conversation at a time - with what it says nothing about beside it |
+| 1b. `ds4_context_ceiling`'s docstring | `maya.py:10946-10948` carries the same two figures and the pointer here |
+| 2. the setup warning's "is what has been measured here" | `maya.py:11508-11519`: 65536 named as measured, its cost named (4 MiB, ~20 s to the first token of a full prompt), and its scope spelled out - this pack's GGUF form, ROCm 10.1, R9700 + 8060S, the 3072 MiB reserve, P2P off, one conversation at a time - with what it says nothing about beside it |
 | 2b. the same setup message's claim that the recommended context holds its reserve | the line the user reads no longer says "the longest this pack holds its VRAM reserve for on these AMD cards" (it holds it at neither context); it reads "what this pack has been measured at on these AMD cards", and the warning says the reserve is a sizing target at both settings. `tools/test_setup_ds4.py`'s `TheAmdContextCeiling` follows the new strings and now pins the seven scope markers of the 65536 warning |
-| 3. `KESTREL_LINUX_AMD.md`'s 590-629 MiB attributed to no reserve, and "65536 stays barred until the reserve holds" | its 1214 section (118-155) attributes those figures to `--vram-reserve-mib 1024`, says this box ships 3072, gives both contexts' free VRAM at 3072, corrects the placement direction, and offers 65536 as the scoped opt-in with the pointer here |
+| 3. `KESTREL_LINUX_AMD.md`'s 590-629 MiB attributed to no reserve, and "65536 stays barred until the reserve holds" | its 1214 section (118-159) attributes those figures to `--vram-reserve-mib 1024`, says this box ships 3072, gives both contexts' free VRAM at 3072, corrects the placement direction, and offers 65536 as the scoped opt-in with the pointer here |
 | 4. `DEEPSEEK_1214_65K_VALIDATION.md` §6's bar, with no pointer forward | §6's blockquote now carries a second paragraph: the condition belongs to neither context, 65536 has been read to its top at 3072, and it is an opt-in with its scope named |
 | extra, found while auditing this report | `tools/test_setup_ds4.py`'s class docstring called the 590-629 MiB pair "the published 65536 run". It is not: those are 32768 starts at 1024 asked on both quants (`DEEPSEEK_1214_EXL3_VALIDATION.md` §12); the eight 65536 starts at 1024 planned 966-986 MiB (`DEEPSEEK_1214_65K_VALIDATION.md` §4). The docstring now says so, with both citations |
 
@@ -448,3 +450,20 @@ Phase 8B ran no hardware: no engine was started, nothing was downloaded, no defa
 `test-phase8a-longctx.py` **34 checks, all passed** - the count the rig produced, where the same self-test in the
 older checkout could only run 23 of them because that branch does not carry `ds4-scored-run.py`, the Phase 7 runner
 this harness imports by path.
+
+## 11. What Phase 8C found reading this line back (2026-12-18, no hardware run)
+
+§9's four items landed in Phase 8B. Three more things were still wrong on the line when Phase 8C read the published
+sentences back against the runs they cite, and all three are wording: no figure in this file moved, and no engine was
+started to find them.
+
+| what was wrong | what it says now |
+|---|---|
+| §9's blocker list, `DEEPSEEK_1214_65K_VALIDATION.md` §5 and §8, and `DEEPSEEK_1214_EXL3_VALIDATION.md` §12 all carried "the 1017 EXL3 divergence" as *the* open item, where the claim a 1214 release note has to respect is settled on the 1214 pack's own EXL3 starts | four separate observations, lined up in `DEEPSEEK_1214_EXL3_VALIDATION.md` §15.1: GLM H4 (placement, correlate named); Phase 1's turboderp 1017 at 2.25 bpw, context 262144, three prompts sent as raw token ids (placement, correlate named, one token-3 residue); this checkpoint's GGUF at 65536 (placement moved by one flag, each placement exact); and this checkpoint's LibertAIDAI 2.9 bpw (no correlate measured at all). Each document now cites the observation it rests on, and Phase 1's note is no longer called a hypothesis wholesale |
+| the setup warned about *any* `--context` above the ceiling with wording that said 65536 had been measured - true of 65536, of nothing above it | `maya.py:11501-11528` is two branches, split at `ds4_context_measured` (`maya.py:10955-10960`, `DS4_HIP_MEASURED_CONTEXT` at `maya.py:853`): at or inside 65536 the warning gives the measured cost and the scope it was measured in; past it the warning says nothing has ever run this pack there, and that nothing measured at 64K carries up. Both keep the context that was asked for, and neither pins it: the recommendation is still 32768, this pack, this backend |
+| `KESTREL_LINUX_AMD.md` set 46.3 s against 25.5 s beside the wider window, which reads as though the window cost 20 s | those two are now named as the **prompt's** own read - 2.0x the tokens in 1.8x the time, a faster prefill per token - against the 4 MiB of plan and 7 experts that are the window's whole measured bill |
+
+The `maya.py` line-number citations in §9 and §10 above were re-pointed at the tree as it stands after those edits.
+What Phase 8C ran is CPU-only: `tools.test_setup_ds4` 120 OK, five of them new - the two context tables cannot drift
+apart, the two warnings are not interchangeable, the wording flips exactly at the measured line, a context past it is
+never called measured, and the context the setup takes on its own says nothing about a reserve.

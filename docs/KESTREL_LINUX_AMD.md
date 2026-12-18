@@ -137,6 +137,10 @@ Three things differ from the 1017 route, and they are measurements, not taste:
   15744 experts *off* that card and cost the plan 4 MiB; a 65 090-token prompt (99.3 % of the window) was read and
   answered with its three retrieval needles exact at 1 %, 50 % and 98 % of the document, a prompt past the window was
   refused with HTTP 400 rather than cut, and the first token of a full prompt took 46.3 s instead of 25.5 s. That
+  last pair of numbers is the **prompt's** read, not the window's: 65 090 tokens against 32 331 is 2.0x the tokens in
+  1.8x the time, so the bigger window prefilled *faster* per token, and the bill for doubling the window itself is
+  the 4 MiB and the 7 experts named above. Longer prompts cost time; a longer configured context, at the same prompt,
+  costs the memory the pack's plan already accounts for. That
   reading is scoped to one machine and one pack - DeepSeek-V4.1-Flash-1214 Maya-XS in its **GGUF** form, ROCm 10.1,
   R9700 + 8060S, `--reserve-mib 3072`, P2P off, **one conversation at a time** - and it claims nothing for another
   card, another reserve, several conversations, or this checkpoint's EXL3 pack

@@ -90,7 +90,7 @@ What the audit found that had to be handled in them, each one measured or read, 
 | engine binary | `~/kestrel-build-f8cbd3e0-hip/maya-ds4`, sha256 `5ac524d2…15de202b` (Phase 4's; no rebuild) |
 | front end | `~/kestrel/.venv` running `serve/server.py` from `~/kestrel-src-f8cbd3e0` (tokenizers 0.23.3) |
 | `--pack` | A: `~/models/DeepSeek-V4.1-Flash-1214-Maya-GGUF/Maya-XS/maya-ds4` · B: `~/models/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw/maya-ds4` |
-| `--max-context` | 32768 (the production-supported context; §12's reserve blocker rules 65536 out) |
+| `--max-context` | 32768 (the production-supported context; §12's reserve blocker rules 65536 out.  Phase 8C: that blocker was measured at the 1024 ask in the row below it, and the reserve turns out to be a sizing target rather than a floor - the GGUF pack has since been read to the top of a 65536 window at this box's 3072, which `DEEPSEEK_1214_EXL3_VALIDATION.md` §15.2 reconciles) |
 | placement | default (no `--vram-experts`), `--tp 1`, `--threads on`, `--mmap-experts on`, `--reserve-mib 1024`, `--dspark on` |
 | request body | `{"model": "m", "messages": [{"role": "user", "content": <item prompt>}], "temperature": 0, "max_tokens": <item budget>, "thinking": "off", "stream": true}`, one fresh conversation per item |
 | front config | `fit_max_tokens: true`, `thinking_budget: 400` (inert with thinking off, kept so the config is Phase 4's), per-start `MAYA_DS4_SLOT_DIR`, `--profile-readonly`, `--profile-out` into the run directory |
