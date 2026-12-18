@@ -3492,7 +3492,8 @@ class NoDelayStreaming(unittest.TestCase):
             handler.end_headers = lambda *a, **k: None
             self.assertEqual(conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 0)
             handler._sse()
-            self.assertEqual(conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 1)
+            #  set is what matters; the option comes back as a whole int and macOS reports 4 for it, Linux 1
+            self.assertNotEqual(conn.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 0, "no TCP_NODELAY on a stream")
         finally:
             conn.close(), client.close(), listener.close()
 
