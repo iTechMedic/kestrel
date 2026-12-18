@@ -123,6 +123,13 @@ with no established causal link to GLM H4.
 > 32768 (590-629 MiB free at the layer card). What this PC supports for this pack is therefore **32768**, with
 > 65536 barred until the reserve holds - "stays at 65536" below means "not beyond 65536", which is no longer the
 > shipped figure.
+>
+> **And against what came after that, in turn (2026-12-18).** "Until the reserve holds" describes a condition this
+> pack meets at neither context - at the 3072 MiB reserve this box ships with it left 2515.6 MiB free at 32768 and
+> 2511.6 MiB at 65536 - and 65536 has since been read to its top at that reserve: six starts, a 65 090-token prompt
+> answered with retrieval exact at 1 %, 50 % and 98 % of the document, a past-the-window prompt refused rather than
+> cut. It is offered as a scoped opt-in now, not a bar: one PC, this pack's GGUF form, ROCm 10.1, R9700 + 8060S,
+> 3072 MiB, P2P off, one conversation at a time - `PHASE8A_1214_LONG_CONTEXT.md` §5 and §9.
 
 
 With the default `--vram-experts 1.0` the 1214 pack at 65536 leaves the R9700 **below** its own reserve:

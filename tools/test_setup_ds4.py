@@ -785,11 +785,14 @@ class AVerificationIsOfBytesNotOfAName(unittest.TestCase):
 
 
 class TheAmdContextCeiling(unittest.TestCase):
-    """The 1214 pack on AMD is offered no more context than its VRAM reserve was measured at, and a context that is
-    asked for stays the user's, with a warning that says what it costs. The 32 GiB card and 124 GB of RAM this route
-    was validated on (rig-01); at 32768 its layer card sits 36-62 MiB under the reserve a stock install asks for with
-    no warning printed, and the 590-629 MiB free where 1024 was asked is the published 65536 run
-    (docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §12, DEEPSEEK_1214_EXL3_VALIDATION.md §12)."""
+    """The 1214 pack on AMD is recommended no more context than has been measured, and a context that is asked for
+    stays the user's, with a warning that says what it costs and how far it was measured. The 32 GiB card and 124 GB
+    of RAM this route was validated on (rig-01): a stock install asks 3072 MiB there, and no start of this pack - at
+    32768 or at 65536 - has left that much free on the layer card (PHASE7_FRESH_INSTALL_PLAN.md §16 and §18 measured
+    2516-2729 MiB at 32768; PHASE8A_1214_LONG_CONTEXT.md §3 measured 2511.6 MiB at 65536, six starts). The 590-629
+    MiB figures belong to starts at `--vram-reserve-mib 1024`, at 32768 and on both quants
+    (DEEPSEEK_1214_EXL3_VALIDATION.md §12); the eight starts at 65536 with that reserve planned 966-986 MiB and
+    printed three reserve warnings each (DEEPSEEK_1214_65K_VALIDATION.md §4, §6)."""
 
     VRAM, RAM = 32.0, 124.0
 
@@ -850,13 +853,13 @@ class TheAmdContextCeiling(unittest.TestCase):
         not the memory's 262144."""
         ctx, _, oks = self.context_the_setup_writes()
         self.assertEqual(ctx, 32768)
-        self.assertTrue(any(o == "context: 32768 tokens (the longest this pack holds its VRAM reserve for on these AMD"
-                            " cards)" for o in oks), oks)
+        self.assertTrue(any(o == "context: 32768 tokens (what this pack has been measured at on these AMD cards)"
+                            for o in oks), oks)
 
     def test_a_context_asked_for_is_kept_and_named_as_costing_the_reserve(self):
         """The cap is on the recommendation, never on an instruction: --context 65536 goes into the config as 65536,
-        and the setup says so - what has been measured, what the reserve costs at the shorter context, and that the
-        longer one is the user's call."""
+        and the setup says so - what the reserve costs at either context, what the longer context costs, the scope its
+        measurement carries, and that the longer one is the user's call."""
         ctx, warns, oks = self.context_the_setup_writes(context=65536)
         self.assertEqual(ctx, 65536)
         said = " ".join(warns)
@@ -864,7 +867,11 @@ class TheAmdContextCeiling(unittest.TestCase):
         self.assertIn(maya.context_label(32768), said)
         self.assertIn("reserve", said)
         self.assertIn("Your context, your call", said)
-        self.assertFalse(any("the longest this pack holds" in o for o in oks))     # (not offered as the measured choice)
+        self.assertFalse(any("what this pack has been measured at" in o for o in oks))   # (that label is for the
+        self.assertEqual([o for o in oks if o.startswith("context:")], ["context: 65536 tokens"])    # recommendation)
+        for scope in ("GGUF", "ROCm 10.1", "R9700", "8060S", "3072 MiB reserve", "P2P off", "one conversation"):
+            self.assertIn(scope, said, f"the 65536 warning does not scope itself: {scope}")
+        self.assertIn("PHASE8A_1214_LONG_CONTEXT.md", said)
 
     def test_the_other_backends_ask_for_no_warning_of_a_reserve(self):
         """The same install on CUDA, same card memory, same request: 65536 as asked, and nothing said about a VRAM

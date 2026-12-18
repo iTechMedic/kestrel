@@ -289,6 +289,14 @@ interval's lower edge) rather than 37/40; any change detected under `~/models`, 
 | `docs/AMD_RDNA4.md:3-5`, `README.md:266,267,300-301` | "one GPU, text input, ROCm 7" → two GPUs, pictures, ROCm 7 or newer; the disk row stops counting the vision tower twice; Intel Arc stated as the experiment it is |
 | `bench/aider-polyglot/README.md:157-159`, `docs/UPSTREAM_INTEGRATION_PLAN.md:71-74` | no `~/kestrel` path in the aider flow; the `/tmp` corrective patch marked history, not an instruction |
 
+**Where those ranges stand now (Phase 8B, 2026-12-18).** Phase 8B corrected the context guidance this table describes,
+and the code moved: `DS4_HIP_SAFE_CONTEXT` and its comment sit at `maya.py:833-847`, `ds4_context_ceiling` at
+`maya.py:10938-10944`, the setup's step at `maya.py:11484-11500`, and `docs/KESTREL_LINUX_AMD.md`'s 1214 section runs
+118-155. One string quoted below, and in §10, is no longer what the setup prints: Phase 8A measured that this pack
+holds that reserve at *neither* context, so the line the user reads says "what this pack has been measured at on these
+AMD cards", and the warning for a longer `--context` now names the 65536 measurement and the scope it carries
+(`PHASE8A_1214_LONG_CONTEXT.md` §9, §10). Nothing about the ceiling changed: 32768, this pack, this backend only.
+
 CPU regressions after this: `tools.test_maya_quants` 29 OK (1 skipped), `tools.test_maya_parallel` 12 OK,
 `tools.test_r9700_strix_regressions` 16 OK, `tools/hardware-validation/test-ds4-scored.py` OK,
 `test-khv-scored.py` 0 checks failed, `test-khv-scored-regress.py` OK. Two suites failed on macOS at this point and
@@ -432,9 +440,10 @@ record file an attacker rewrote whole, which is outside what any checksum-on-dis
 route was measured on, the memory's own arithmetic asks for 262144; `ds4_setup_context` takes 32768 on HIP for
 `1214-maya-xs` and nothing else is capped - not CUDA, not this pack's EXL3 route, not Maya-S. Through
 `set_up_ds4`: with `--yes` and no `--context` the config is written at 32768 and the line the user reads says it is
-"the longest this pack holds its VRAM reserve for on these AMD cards"; with `--context 65536` the config keeps 65536
-and the warning names both numbers, the measured shortfall, and "Your context, your call". Item 5 of the plan is
-therefore verified, not assumed.
+"the longest this pack holds its VRAM reserve for on these AMD cards" [what it printed then; see §11's note - the
+pack holds that reserve at neither 32768 nor 65536, and the line reads differently now]; with `--context 65536` the
+config keeps 65536 and the warning names both numbers, the measured shortfall, and "Your context, your call". Item 5
+of the plan is therefore verified, not assumed.
 
 **Two suites joined the publication gate**: `tools.test_setup_ds4` and `tools.test_maya_quants`
 (`publish.sh`, gate block). Nothing in that gate called `ds4_model_step` before, which is the whole reason a GGUF
@@ -790,7 +799,13 @@ keeping the AMD default at 3072 written in numbers instead of intent; if both fa
 whole story and 3072 should probably come down. Either way the ask buys placement, not headroom.
 
 **65536 context, if it is ever to be a recommendation rather than an instruction.** It has never run on this pack at
-all. 32768 is a recommendation because that is where the reserve was measured (§6, §16); `--context 65536` is honoured
+all. [what 7 left open, and what Phase 8A ran later the same day on this same machine: six starts read this pack's
+GGUF form to the top of a 65536 window at the shipped 3072 reserve, with one 32768 control, retrieval at
+1 %/50 %/98 %, generation headroom, refusal past the window, and the memory of both settings -
+`PHASE8A_1214_LONG_CONTEXT.md` §3-§5, §9. Scoped to that pack, ROCm 10.1, an R9700 with an 8060S, 3072 asked,
+P2P off, one conversation at a time. The ceiling still stays 32768, which is what this item argues for: the reading
+is an opt-in, not a lift.]
+32768 is a recommendation because that is where the reserve was measured (§6, §16); `--context 65536` is honoured
 with a warning naming that measurement, and nothing here argues for lifting the ceiling. To lift it honestly is the
 same four-start comparison at 65536, watching `MemAvailable` (the APU helper already holds 93.2 of its 98.0 GB at
 32768) and the engine's floor lines, with a rollback as simple as deleting the config: 32768 goes back by writing the
@@ -911,7 +926,9 @@ The three per-run caches (`lane-times.txt`, `lt-picks.txt`, `vram-late.txt`) dif
 * **Limits, so this is quoted correctly.** One pack, one PC, one ROCm, two starts per setting; `n=2` is enough to say
   the shortfall does not depend on the ask and not enough to rank the settings on accuracy. The floors are the
   runner's own `peaks` scalar and the engine's readings are rounded to 0.1 GB, so nothing here is claimed to a
-  resolution finer than ~100 MiB. 65536 remains unmeasured on this pack, as §17 says. Two defects of this phase's own
+  resolution finer than ~100 MiB. 65536 remains unmeasured on this pack, as §17 says [what stood at 7E's writing; later
+  the same day Phase 8A read it to its top - `PHASE8A_1214_LONG_CONTEXT.md` §4, and §17's note above]. Two defects of
+  this phase's own
   harness came out of the campaign and were not fixed, to keep the phase's scope: `ds4-scored-run.py:819` takes
   `--port` without a range check (a 6-digit value costs a start directory and a non-zero exit), and its Models-page
   curl needs the per-start api key and a port the server actually bound - which is why the page check became its own

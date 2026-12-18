@@ -840,7 +840,8 @@ DS4_KV_BYTES = 1126                                 # a position's caches on eac
 # warm start and 500-520 MiB on the later start of each measured pair - §18 attributes that gap to the pack's page
 # cache from timings, not from a cache state it sampled.  It is the quantity src/core/vram_late.hpp measures and
 # re-measures per pack and configuration (384 MiB with no drafter, 224-448 with one, on this card).  A longer
-# context puts more experts on that card. Its caches are not the limit -
+# context moves experts off that card, not onto it (32768 -> 65536: 4 MiB of the plan, 7 of 15744 experts off this
+# card, and a faster prefill per token - docs/hardware-validation/PHASE8A_1214_LONG_CONTEXT.md §5). Caches are not it -
 # 0.55 GB at 256K - so ds4_recommended_context cannot see it: there the setup stops its recommendation here. Other
 # backends, other DeepSeek packs, and a --context that is asked for keep their own answer; see ds4_context_ceiling)
 DS4_HIP_SAFE_CONTEXT = {"1214-maya-xs": 32768}
@@ -10937,8 +10938,9 @@ def ds4_recommended_context(vram: float, ram: float, need: float, gpus: int = 1,
 def ds4_context_ceiling(backend: str | None, quant: str) -> int | None:
     """The context the setup recommends no further than on this pack and backend, or None: nothing measured limits
     it. Only the 1214 pack on AMD has one (DS4_HIP_SAFE_CONTEXT), and there it is the VRAM reserve, not the
-    context's caches, that a longer context spends. It caps the recommendation only: a --context that is asked for
-    is kept, with a warning that says what it costs."""
+    context's caches, that a longer context spends: measured 4 MiB of the plan and 7 of 15744 experts, off the layer
+    card, for 32768 -> 65536 (docs/hardware-validation/PHASE8A_1214_LONG_CONTEXT.md §5). It caps the recommendation
+    only: a --context that is asked for is kept, with a warning that says what it costs and how it was measured."""
     return DS4_HIP_SAFE_CONTEXT.get(quant) if backend == "hip" else None
 
 
@@ -11480,13 +11482,19 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     rec = ds4_setup_context(vram, mem_gb()[0], ds4_memory_gb(quant), len(pc["gpus"]), par, pc.get("backend"), quant)
     ctx = choose_context(a, prev_ctx, DS4_CONTEXTS, rec)
     if ceiling is not None and ctx > ceiling:
-        warn(f"{Q.shown('deepseek', quant)} at {context_label(ctx)} on these AMD cards: the experts this pack keeps "
-             "in VRAM leave the layer card under the reserve its setup asked for - measured 2516-2729 MiB free where "
-             "3072 is asked, and 466-871 MiB where 1024 is, at 32768 already - so the desktop runs on what is left "
-             "over; the reserve sizes where the experts go, it does not hold that much free during a run. "
-             f"{context_label(ceiling)} is what has been measured here "
-             "(docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §16 and §18). Your context, your call")
-    why = ("the longest this pack holds its VRAM reserve for on these AMD cards" if ceiling is not None
+        warn(f"{Q.shown('deepseek', quant)} at {context_label(ctx)} on these AMD cards: this pack fills the layer "
+             "card with experts, and no start of it has held the reserve its setup asked for - measured 2516-2729 MiB "
+             "free where 3072 is asked and 466-871 MiB where 1024 is, at 32768, and 2511.6 MiB at 65536 - so the "
+             "desktop runs on what is left over; the reserve sizes where the experts go, it does not hold that much "
+             "free during a run. "
+             f"{context_label(ceiling)} is what this setup recommends, not the end of what is measured: 65536 has "
+             "been read to its top on this pack too, and it costs 4 MiB of the plan and some 20 s before the first "
+             "token of a full prompt. That reading is scoped to one machine and one pack - DeepSeek-V4.1-Flash-1214 "
+             "Maya-XS in its GGUF form, ROCm 10.1, an R9700 with an 8060S, the 3072 MiB reserve, P2P off, and one "
+             "conversation at a time - and it says nothing for another card, another reserve or this pack's EXL3 form "
+             "(docs/hardware-validation/PHASE8A_1214_LONG_CONTEXT.md §3, §5, §9; the reserve's own figures: "
+             "PHASE7_FRESH_INSTALL_PLAN.md §16 and §18). Your context, your call")
+    why = ("what this pack has been measured at on these AMD cards" if ceiling is not None
            else "recommended for this PC's memory")
     ok(f"context: {ctx} tokens" + (f" ({why})" if ctx == rec else "") +
        (f", for each of {par} conversations at once (--parallel)" if par > 1 else ""))

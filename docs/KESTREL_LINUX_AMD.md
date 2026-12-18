@@ -129,13 +129,21 @@ LibertAIDAI's EXL3 quant of the same checkpoint, in three starts each
 
 Three things differ from the 1017 route, and they are measurements, not taste:
 
-- **Context: 32768, and nothing longer.** This pack fills the R9700 with experts, and free VRAM at load measured
-  590-629 MiB where `--reserve-mib 1024` asks for 1024 - the reserve is already short *at* 32768, and a longer
-  context moves more experts onto that card. The setup offers 32768 for this pack on AMD and warns if a longer
-  `--context` is asked for; 65536 stays barred on this PC until the reserve holds
-  ([the measurement](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md), and
-  [the earlier run at 65536](hardware-validation/DEEPSEEK_1214_65K_VALIDATION.md), whose §6 explains why that
-  phase did not raise the context further - the shipped figure came down to 32768 afterwards).
+- **Context: 32768 is what the setup offers; 65536 is measured, and stays the user's to ask for.** This pack fills
+  the R9700 with experts and no start of it has held the reserve its setup asked for, at either context - so "until
+  the reserve holds" is not a condition 32768 meets either. The 590-629 MiB figures are starts at
+  `--vram-reserve-mib 1024`, which this mixed discrete+APU box does not ship with (it ships 3072); at 3072 a 32768
+  start leaves 2515.6 MiB free on the layer card and a 65536 start leaves 2511.6 MiB. Doubling the window moved 7 of
+  15744 experts *off* that card and cost the plan 4 MiB; a 65 090-token prompt (99.3 % of the window) was read and
+  answered with its three retrieval needles exact at 1 %, 50 % and 98 % of the document, a prompt past the window was
+  refused with HTTP 400 rather than cut, and the first token of a full prompt took 46.3 s instead of 25.5 s. That
+  reading is scoped to one machine and one pack - DeepSeek-V4.1-Flash-1214 Maya-XS in its **GGUF** form, ROCm 10.1,
+  R9700 + 8060S, `--reserve-mib 3072`, P2P off, **one conversation at a time** - and it claims nothing for another
+  card, another reserve, several conversations, or this checkpoint's EXL3 pack
+  ([the 65536 measurement](hardware-validation/PHASE8A_1214_LONG_CONTEXT.md);
+  [the 1024-reserve runs whose 590-629 MiB set the earlier bar](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md);
+  [the eight starts at 65536 at 1024 asked, which planned 966-986 MiB](hardware-validation/DEEPSEEK_1214_65K_VALIDATION.md),
+  whose §6 explains why that phase left the shipped figure at 32768).
 - **The §5 tuning block is EXL3's.** `--mmap-experts`, `--ssd-cache` and the engine's own split carry a GGUF pack;
   the `*_EXL3` settings and `EXL3_WMMA` do nothing here, and `KESTREL_DS4_HELPER` / `KESTREL_DS4_HELPER_GB` /
   `KESTREL_DS4_WARM_CAP_GB` are written by the setup for this route by itself.
