@@ -463,7 +463,9 @@ class MiniMaxExl3Folder(Tmp):
         got = maya.mm3_dir(self.a, self.root / "models", prev, "exl3")
         self.assertEqual(got, self.root / "models" / maya.MM3_DIR)
         prev["installer"].pop("own")                                           # (the pinned setup before: as it was)
-        self.assertEqual(maya.mm3_dir(self.a, self.root / "models", prev, "exl3"), d)
+        #  the folder it names, canonical: mm3_dir resolves the pack's parent, as ds4_dir does, so that one folder has
+        # one spelling wherever it was reached from (maya.py:11807). d came from mkdtemp, which on macOS is a link.
+        self.assertEqual(maya.mm3_dir(self.a, self.root / "models", prev, "exl3"), d.resolve())
 
     def test_the_config_has_the_folders_sampling_and_a_name_of_its_own(self):
         d = self.own(gen={"bos_token_id": 1, "do_sample": True, "temperature": 0.5, "top_p": 0.8})
