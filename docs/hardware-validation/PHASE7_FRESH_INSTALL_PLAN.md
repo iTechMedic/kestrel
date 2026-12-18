@@ -642,10 +642,12 @@ In the order §14 asked:
   the engine's own `experts 20.15 GB` → `22.09 GB`, +1.8 GiB of helper GTT - and decode costs 2.0 tok/s, 2.1 %.
   `MemAvailable` stayed at 12.69 GiB or above in all four, nothing was OOM-killed, no allocation failed, no
   `GPUReclaim` fallback line appeared, and `pack_modified` was false in every start.
-* **The limits of this reading.** Six items per start, not forty. These floors are therefore *not* the same
-  measurement as §12's 590-629 MiB - that is where a run through all forty items at 1024 asked lands - and the two
-  must not be quoted against one another. Ready times (48-93 s) spread with page-cache warmth, not with the reserve.
-  `peaks.gpureclaim_gib` is a counter, not this start's allocation, and is not compared across phases.
+* **The limits of this reading.** Six items per start, not forty - `--limit 6`, which the runner's own help calls "a
+  smoke, not evidence", and this section treats it that way. These floors are therefore *not* the same measurement as
+  §12's 590-629 MiB - that is where a run through all forty items at 1024 asked lands - and the two must not be quoted
+  against one another. §17 is the command that closes the gap. Ready times (48-93 s) spread with page-cache warmth,
+  not with the reserve. `peaks.gpureclaim_gib` is a counter, not this start's allocation, and is not compared across
+  phases.
 * **The decision left here, with the number known.** 3072 stays the AMD default: it is what the safety story of §6 and
   §12 assumes, and its cost is now measured at 2 %. AMD's default could go to 1024 and recover that 2 % - it was
   stable here too - but on a shorter run than the one that found the shortfall, so that is the owner's call rather
@@ -733,3 +735,59 @@ one test more collected. Every other line in both packages is the same test fail
 published commit, the largest of them the `$TMPDIR` spelling family §7C left open
 (`test_their_table_file_on_disk_is_never_used` among them: it fails run alone and in the package alike, on
 `/private/var` against `/var`).
+
+## 17. What 7D left open, and the exact commands that would close it
+
+Publication stays on hold for the moment; what stays open after this run is three things, and only one of them needs
+a volume bought.
+
+**7D-4, the download a new user actually runs.** Proven so far: the pinned manifest's digests verified, one shard
+interrupted mid-flight and continued from the 2,280,931,328 bytes already on disk rather than truncated (§12), and the
+resumed file's digest matching. Never proven: one `--setup` command pulling all 264 GiB, on a filesystem with room for
+it. The rig's root has 185 GiB free, so this waits on storage rather than on a plan. Budget it in hours: §12's
+interrupted shard recorded bytes and its first resume sample but never a throughput, so nothing measured here says how
+long 264 GiB takes on this link, and §2's disk figure (~280 GiB of pinned GGUF against the pack's own bytes) is the
+only scale reference there is.
+
+    df -BG /volume                     # wants >= 300 free; the models root must not be ~/models, which is production's
+    R=~/phase7e; mkdir -p $R; cd $R
+    git clone <the published repository> kestrel && cd kestrel
+    git checkout development           # a plain clone lands on main, which is not the release branch (§11)
+    time ./kestrel.sh --setup --backend hip --model deepseek-1214-maya-xs \
+        --gpus 0,1 --models-dir /volume/kestrel-models --context 32768 --no-start --yes   # the pull, then 18 min
+    # the seven prompts against that install before anything answers for real (§7D-1's command), then stop
+
+Accept it on: the setup finishing unaided, `MAYA-BUILD.json` naming both `gfx1201` and `gfx1151`, the five shard
+digests matching the pinned manifest, and the seven answered by the engine the setup built (`--expect-sha` from its
+own `MAYA-BUILD.json` era) - no reconfiguration between the download and the answers.
+
+**The reserve at forty items, not six.** §16's floors are `--limit 6` deep; §12's 590-629 MiB is forty items deep at
+1024 asked. The same comparison, both reserves, ABBA, the six dropped, is four starts of (72-93 s to ready + ~205 s of
+items + the seven) - about **25 minutes** of rig time:
+
+    for arm in 3072 1024; do for i in 1 2; do
+      ~/phase7d/kestrel/.venv/bin/python tools/hardware-validation/ds4-scored-run.py \
+        --tree ~/phase7e/kestrel --bench-config $R/$arm.json --pack $M/Maya-XS/maya-ds4 \
+        --arm r$arm --start-index $i --out $R/$arm-$i --corpus tools/hardware-validation/bench-subset-40-v2 \
+        --smoke tools/hardware-validation/ds4-scored-smoke7.json --ctx 32768 \
+        --venv ~/phase7e/kestrel/.venv/bin/python --expect-sha $(sha256sum ~/phase7e/kestrel/build-hip/maya-ds4 | cut -d' ' -f1) \
+        --max-engine-seconds 2400 || break 2; done; done      # no --limit: this one is evidence
+    grep -hE 'MiB of VRAM free|keeps .* beside the|holds [0-9]+ experts' $R/*/engine.log
+
+Accept it on: the memory-plan reading within the same few MiB in both starts of a setting, the floor over forty items
+measured - if 1024 asked falls under ~500 MiB at forty the way §12 saw, and 3072 does not, that is the argument for
+keeping the AMD default at 3072 written in numbers instead of intent; if both fall the same distance, the 2 % is the
+whole story and 3072 should probably come down. Either way the ask buys placement, not headroom.
+
+**65536 context, if it is ever to be a recommendation rather than an instruction.** It has never run on this pack at
+all. 32768 is a recommendation because that is where the reserve was measured (§6, §16); `--context 65536` is honoured
+with a warning naming that measurement, and nothing here argues for lifting the ceiling. To lift it honestly is the
+same four-start comparison at 65536, watching `MemAvailable` (the APU helper already holds 93.2 of its 98.0 GB at
+32768) and the engine's floor lines, with a rollback as simple as deleting the config: 32768 goes back by writing the
+number again.
+
+**Telemetry, as 7D-3 asked it corrected.** Every number in §16 is one of three things, kept apart: a line the engine
+printed itself (`02-engine-lines.txt`), a scalar in its start summary (`peaks.*`), or a sample taken outside the run
+(`01-outside-samples.txt` - the sampler that §12 caught writing `mem_kb=` with no value, now recording
+`MemAvailable` floors). `peaks.gpureclaim_gib` is a counter of reclaimed bytes, not a VRAM reading, and no comparison
+in this document crosses a phase with it. Whatever gets collected next should stay inside those three columns.
