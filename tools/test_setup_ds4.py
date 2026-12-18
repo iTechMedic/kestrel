@@ -882,6 +882,81 @@ class TheAmdContextCeiling(unittest.TestCase):
         self.assertEqual(ctx, 65536)                                    # (kept, as everywhere: it was asked for)
         self.assertEqual([w for w in warns if "reserve" in w.lower()], [], warns)
 
+    def test_every_capped_pack_has_a_measured_line_and_it_is_the_longer_one(self):
+        """The warning a long --context gets turns on which side of `ds4_context_measured` it falls, so the two tables
+        cannot drift: every pack with a recommendation cap has a measured line, never a shorter one, and the same
+        pack-and-backend rule picks it (only the 1214 pack on AMD, exactly as the cap)."""
+        self.assertEqual(set(maya.DS4_HIP_SAFE_CONTEXT), set(maya.DS4_HIP_MEASURED_CONTEXT))
+        for quant, cap in maya.DS4_HIP_SAFE_CONTEXT.items():
+            self.assertGreaterEqual(maya.DS4_HIP_MEASURED_CONTEXT[quant], cap, quant)
+        self.assertEqual(maya.ds4_context_measured("hip", "1214-maya-xs"),
+                         maya.DS4_HIP_MEASURED_CONTEXT["1214-maya-xs"])
+        for quant in ("exl3", "1214-exl3", "maya-s", "gguf-q8"):
+            self.assertIsNone(maya.ds4_context_measured("hip", quant), quant)
+        for backend in ("cuda", "metal", "intel", None):
+            self.assertIsNone(maya.ds4_context_measured(backend, "1214-maya-xs"), backend)
+
+    def test_the_context_the_setup_takes_on_its_own_says_nothing_about_a_longer_one(self):
+        """The recommendation itself is not a warning: --yes on this card takes 32768 and the setup says why it is
+        that number, and says nothing about a reserve - there is nothing to warn about at what it measured."""
+        ctx, warns, oks = self.context_the_setup_writes()
+        self.assertEqual(ctx, maya.DS4_HIP_SAFE_CONTEXT["1214-maya-xs"])
+        self.assertEqual([w for w in warns if "reserve" in w.lower()], [], warns)
+
+    def test_a_context_inside_the_measured_line_is_not_called_unmeasured(self):
+        """--context 65536 on the AMD pack: kept, and what it says is what was read - six starts to the top of that
+        window - with its scope attached. It must not borrow the wording of the warning for a context nobody has run,
+        and it must not charge the longer prompt's reading time to the bigger window: the window costs 4 MiB of the
+        plan, the ~20 s belongs to a prompt twice as long (PHASE8A_1214_LONG_CONTEXT.md §5)."""
+        ctx, warns, oks = self.context_the_setup_writes(context=65536)
+        self.assertEqual(ctx, 65536)
+        said = " ".join(warns)
+        self.assertIn("kept, because you asked for it", said)
+        self.assertIn(f"{maya.context_label(65536)} is what this pack has been read to", said)
+        self.assertIn("4 MiB of the plan and 7 of 15744 experts off the layer card", said)
+        self.assertIn("the prompt's own read", said)
+        self.assertIn("2.0x the tokens in 1.8x the time", said)
+        self.assertIn("not the bigger window spending", said)
+        for never in ("has ever run", "unknown here", "not scaled up"):
+            self.assertNotIn(never, said, f"the measured context borrowed the unmeasured warning: {never}")
+        for reserve in ("2516-2729 MiB", "3072 asked", "1024 was asked", "2511.6 MiB"):
+            self.assertIn(reserve, said, f"the reserve's figures are missing one: {reserve}")
+
+    def test_a_context_past_the_measured_line_is_named_as_never_run(self):
+        """--context 128K on the AMD pack: kept, because it was asked for, and called what it is - nothing has run
+        this pack there, at any reserve, so what it spends is unknown rather than scaled up from 65536. The scoped
+        measurement stays quoted at its own two windows, and none of it is offered as this context's cost."""
+        over = next(c for c in maya.DS4_CONTEXTS if c > maya.DS4_HIP_MEASURED_CONTEXT["1214-maya-xs"])
+        ctx, warns, oks = self.context_the_setup_writes(context=over)
+        self.assertEqual(ctx, over)
+        said = " ".join(warns)
+        self.assertIn("kept, because you asked for it", said)
+        self.assertIn("past anything this pack has ever run there", said)
+        self.assertIn(f"Nothing measured at {maya.context_label(65536)} carries up to {maya.context_label(over)}",
+                      said)
+        self.assertIn("not scaled up", said)
+        self.assertIn("Your context, your call", said)
+        for scope in ("GGUF", "ROCm 10.1", "R9700", "8060S", "3072 MiB reserve", "P2P off", "one conversation"):
+            self.assertIn(scope, said, f"the warning does not scope what it does know: {scope}")
+        self.assertIn("PHASE8A_1214_LONG_CONTEXT.md", said)
+        self.assertNotIn("has been read to", said)              # (the measured claim belongs to 65536, not here)
+        self.assertEqual([o for o in oks if o.startswith("context:")],
+                         [f"context: {over} tokens"])           # (no "measured at" label on an unmeasured one)
+
+    def test_the_two_warnings_change_exactly_at_the_measured_context(self):
+        """Every context the setup offers, through the same install: at or inside 65536 the cost is a measurement,
+        above it nothing is. One step across the line is the only difference between the two wordings."""
+        measured = maya.DS4_HIP_MEASURED_CONTEXT["1214-maya-xs"]
+        for ctx in maya.DS4_CONTEXTS:
+            if ctx <= maya.DS4_HIP_SAFE_CONTEXT["1214-maya-xs"]:
+                continue                                        # (at or below the cap: the setup just takes it)
+            _, warns, _ = self.context_the_setup_writes(context=ctx)
+            said = " ".join(warns)
+            self.assertTrue(said, ctx)
+            self.assertEqual("has ever run" in said, ctx > measured,
+                             f"context {ctx}: measured={ctx <= measured} warning={said[:120]}")
+            self.assertEqual("has been read to" in said, ctx <= measured, f"context {ctx}")
+
 
 class Gguf(unittest.TestCase):
     def test_q4_is_chosen_by_hand_not_listed(self):

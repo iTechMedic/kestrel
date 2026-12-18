@@ -845,6 +845,12 @@ DS4_KV_BYTES = 1126                                 # a position's caches on eac
 # 0.55 GB at 256K - so ds4_recommended_context cannot see it: there the setup stops its recommendation here. Other
 # backends, other DeepSeek packs, and a --context that is asked for keep their own answer; see ds4_context_ceiling)
 DS4_HIP_SAFE_CONTEXT = {"1214-maya-xs": 32768}
+# ... and the longest context each of those packs has been *run* at on AMD, however scoped the reading is (65536: six
+# starts of this pack's GGUF form at the 3072 MiB reserve, one conversation at a time -
+# docs/hardware-validation/PHASE8A_1214_LONG_CONTEXT.md §3-§5). A --context between the two numbers is honoured with
+# what it costs; one past this line is honoured with the truth that nothing has ever run this pack there, and that is
+# a different warning. Every capped pack has a measured line and it is never the shorter one (tools/test_setup_ds4.py)
+DS4_HIP_MEASURED_CONTEXT = {"1214-maya-xs": 65536}
 DS4_MODEL_NAME = "deepseek-v4.1-flash"
 DS4_SAMPLING, DS4_EFFORT = Q.MODEL_DEFAULTS["deepseek"]   # DeepSeek's own (its card; encoding.py's default: an
 #                                                           effort of 75)
@@ -10940,8 +10946,18 @@ def ds4_context_ceiling(backend: str | None, quant: str) -> int | None:
     it. Only the 1214 pack on AMD has one (DS4_HIP_SAFE_CONTEXT), and there it is the VRAM reserve, not the
     context's caches, that a longer context spends: measured 4 MiB of the plan and 7 of 15744 experts, off the layer
     card, for 32768 -> 65536 (docs/hardware-validation/PHASE8A_1214_LONG_CONTEXT.md §5). It caps the recommendation
-    only: a --context that is asked for is kept, with a warning that says what it costs and how it was measured."""
+    only: a --context that is asked for is kept, with a warning that says what it costs and how it was measured -
+    and which of the two warnings that is turns on ds4_context_measured, because asking past a measurement is not the
+    same statement as asking past a recommendation."""
     return DS4_HIP_SAFE_CONTEXT.get(quant) if backend == "hip" else None
+
+
+def ds4_context_measured(backend: str | None, quant: str) -> int | None:
+    """The longest context this pack has been read at on this backend, or None: nothing has run there. It is a fact
+    about runs, never a limit: 65536 on the 1214 pack is six starts read to the top of that window, so a longer
+    context the user asks for is untested rather than known to fail (DS4_HIP_MEASURED_CONTEXT). Nothing measured at
+    a shorter window scales up to it, which is why the warning past this line says only what is not known."""
+    return DS4_HIP_MEASURED_CONTEXT.get(quant) if backend == "hip" else None
 
 
 def ds4_setup_context(vram: float, ram: float, need: float, gpus: int = 1, parallel: int = 1,
@@ -11479,21 +11495,37 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     vram = sum(g.get("vram_gb", 0) for g in pc["gpus"])
     par = getattr(a, "parallel", None) or int(flag_value(prev_args, "--parallel") or 1)   # (--parallel: kept)
     ceiling = ds4_context_ceiling(pc.get("backend"), quant)
+    measured = ds4_context_measured(pc.get("backend"), quant)
     rec = ds4_setup_context(vram, mem_gb()[0], ds4_memory_gb(quant), len(pc["gpus"]), par, pc.get("backend"), quant)
     ctx = choose_context(a, prev_ctx, DS4_CONTEXTS, rec)
     if ceiling is not None and ctx > ceiling:
-        warn(f"{Q.shown('deepseek', quant)} at {context_label(ctx)} on these AMD cards: this pack fills the layer "
-             "card with experts, and no start of it has held the reserve its setup asked for - measured 2516-2729 MiB "
-             "free where 3072 is asked and 466-871 MiB where 1024 is, at 32768, and 2511.6 MiB at 65536 - so the "
-             "desktop runs on what is left over; the reserve sizes where the experts go, it does not hold that much "
-             "free during a run. "
-             f"{context_label(ceiling)} is what this setup recommends, not the end of what is measured: 65536 has "
-             "been read to its top on this pack too, and it costs 4 MiB of the plan and some 20 s before the first "
-             "token of a full prompt. That reading is scoped to one machine and one pack - DeepSeek-V4.1-Flash-1214 "
-             "Maya-XS in its GGUF form, ROCm 10.1, an R9700 with an 8060S, the 3072 MiB reserve, P2P off, and one "
-             "conversation at a time - and it says nothing for another card, another reserve or this pack's EXL3 form "
-             "(docs/hardware-validation/PHASE8A_1214_LONG_CONTEXT.md §3, §5, §9; the reserve's own figures: "
-             "PHASE7_FRESH_INSTALL_PLAN.md §16 and §18). Your context, your call")
+        #  A longer --context can be one of two statements, and they are not one warning: at or inside the longest
+        # start this pack has had on AMD, what it costs is measured; past that line, nothing about that number is.
+        scope = ("one machine and one pack - DeepSeek-V4.1-Flash-1214 Maya-XS in its GGUF form, ROCm 10.1, an R9700 "
+                 "with an 8060S, the 3072 MiB reserve, P2P off, one conversation at a time "
+                 "(docs/hardware-validation/PHASE8A_1214_LONG_CONTEXT.md §3, §5, §9; the reserve's own figures: "
+                 "PHASE7_FRESH_INSTALL_PLAN.md §16 and §18)")
+        if ctx <= measured:
+            warn(f"{Q.shown('deepseek', quant)} at {context_label(ctx)} on these AMD cards: kept, because you asked "
+                 f"for it. {context_label(ceiling)} is what this setup recommends; {context_label(measured)} is what "
+                 "this pack has been read to: the whole window answered, and a prompt past it refused, never cut. "
+                 "The window itself costs 4 MiB of the plan and 7 of 15744 experts off the layer card. A full prompt "
+                 f"there waits some 20 s longer for its first token than a full {context_label(ceiling)} prompt "
+                 "does, and that is the prompt's own read - 2.0x the tokens in 1.8x the time, at a faster prefill "
+                 "per token - not the bigger window spending anything. Neither context leaves the reserve this setup "
+                 "asks: 2516-2729 MiB free at 32768 with 3072 asked (466-871 MiB where 1024 was asked), 2511.6 MiB "
+                 "at 65536 - the reserve sizes where the experts go, it does not keep that much free mid-run. All of "
+                 f"it measured on {scope}, and nothing for another card, another reserve, several conversations, or "
+                 "this pack's EXL3 form. Your context, your call")
+        else:
+            warn(f"{Q.shown('deepseek', quant)} at {context_label(ctx)} on these AMD cards: kept, because you asked "
+                 f"for it - and it is past anything this pack has ever run there. Nothing measured at "
+                 f"{context_label(measured)} carries up to {context_label(ctx)}: what a window this size spends on "
+                 "this pack - plan, caches, the first token's wait - is unknown here, not scaled up from the shorter "
+                 "one. What is measured (4 MiB of the plan and 7 of 15744 experts off the layer card for "
+                 f"32768 -> 65536, its reserve left unmet at both) belongs to {scope} and to those two windows only. "
+                 f"A prompt long enough to fill {context_label(ctx)} reads slowly on its own as well: the indexer's "
+                 "work grows with the square of the prompt's length. Your context, your call")
     why = ("what this pack has been measured at on these AMD cards" if ceiling is not None
            else "recommended for this PC's memory")
     ok(f"context: {ctx} tokens" + (f" ({why})" if ctx == rec else "") +
