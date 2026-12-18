@@ -624,6 +624,66 @@ class Calibrate(unittest.TestCase):
         self.assertFalse(maya.CAL_STORE.exists())
 
 
+class ModelStepChecksTheBytes(unittest.TestCase):
+    """`ds4_model_step` reads back the bytes the manifest pins - the GGUF routes included. Until Phase 7 measured a
+    fresh install they were not: the 1214 Maya-XS branch returned on presence and size alone, a shard copied in with its
+    size kept and its body damaged became a pack, and the pack keeps only name, size and mtime (sources.json), so
+    nothing in the install ever compared those bytes with the publisher's digests."""
+
+    NAMES = sorted(maya.ds4_gguf_model("1214-maya-xs")["files"])[:2]
+
+    def entry(self) -> tuple[dict, dict]:
+        """The real pinned entry with two of its shards shrunk to bytes this test can hold, their pinned size and
+        digest rewritten to match those bytes (so the entry stays a pinned one)."""
+        good = {n: bytes([7 + i]) * (11 + i) for i, n in enumerate(self.NAMES)}
+        m = maya.ds4_gguf_model("1214-maya-xs")
+        return dict(m, files={n: len(good[n]) for n in self.NAMES},
+                    sha256={n: hashlib.sha256(good[n]).hexdigest() for n in self.NAMES}), good
+
+    def folder(self, tmp: Path, good: dict, damage: bool) -> Path:
+        d = tmp / "Maya-XS"
+        d.mkdir(parents=True, exist_ok=True)
+        for i, (n, b) in enumerate(good.items()):
+            (d / n).write_bytes(b"a" * len(b) if (damage and i == 0) else b)
+        return d
+
+    def step(self, d: Path, m: dict, heard: list | None = None):
+        sink = heard if heard is not None else []
+        with patch.object(maya, "ok", lambda *x: None), patch.object(maya, "say", sink.append), \
+                patch.object(maya, "warn", lambda *x: None), patch.object(maya, "rotational", lambda p: False), \
+                patch.object(maya, "fail", lambda msg, hint=None: (_ for _ in ()).throw(SystemExit(msg))):
+            return maya.ds4_model_step(args(), d, m, announce=False)
+
+    def test_a_shard_of_the_wrong_bytes_is_named(self):
+        """Phase 7's hole, on the recommended route: the file whose size is right and whose bytes are not is stopped
+        here, named, before a pack is built from it - and only it is accused."""
+        tmp = Path(tempfile.mkdtemp())
+        m, good = self.entry()
+        d = self.folder(tmp, good, damage=True)
+        with self.assertRaises(SystemExit) as got:
+            self.step(d, m)
+        text = str(got.exception)
+        self.assertIn("not the bytes", text)
+        self.assertIn(self.NAMES[0], text)
+        self.assertNotIn(self.NAMES[1], text)
+
+    def test_the_bytes_are_read_once_then_believed(self):
+        """A set that matches is read once, remembered in VERIFIED with the digest accepted, and not read again by the
+        next setup - the cost the EXL3 route has always paid for the same guarantee."""
+        tmp = Path(tempfile.mkdtemp())
+        m, good = self.entry()
+        d = self.folder(tmp, good, damage=False)
+        heard: list = []
+        files = self.step(d, m, heard)
+        self.assertEqual([p.name for p in files], self.NAMES)
+        rec = json.loads((d / maya.VERIFIED).read_text(encoding="utf-8"))
+        self.assertEqual({n: rec[n]["sha256"] for n in self.NAMES}, m["sha256"])
+        self.assertEqual(sum(1 for line in heard if "sha256" in line), len(self.NAMES))
+        heard.clear()
+        self.step(d, m, heard)
+        self.assertEqual([line for line in heard if "sha256" in line], [])
+
+
 class Gguf(unittest.TestCase):
     def test_q4_is_chosen_by_hand_not_listed(self):
         """v1.1.34: unsloth's UD-Q4_K_XL is not in the setup's list (maya.DS4_BY_HAND); --ds4-quant gguf-q4 takes it as
@@ -1705,6 +1765,7 @@ class MayaQuants(unittest.TestCase):
     def test_v1116_install_kept_by_the_setup(self):
         """set_up_ds4 with v1.1.16's Maya-S whole: no download, the pack indexes its 4 shards and Engram/ (--shards,
         --engram)."""
+        # (the stand-in shards are junk of the right size, so the digest pass is patched: ModelStepChecksTheBytes covers it)
         with self.tiny():
             m = maya.ds4_gguf_model("maya-s")
             e = m["earlier"][0]
@@ -1714,6 +1775,7 @@ class MayaQuants(unittest.TestCase):
             with patch.object(maya, "check_pc", return_value={"gpus": [{"index": 0}]}), \
                     patch.object(maya, "choose_context", return_value=65536), \
                     patch.object(maya, "tools_step", return_value=None), patch.object(maya, "build_step", return_value={}), \
+                    patch.object(maya, "ds4_verify_pinned", lambda d, m: []), \
                     patch.object(maya, "offer_download", side_effect=AssertionError("asked to download")), \
                     patch.object(maya, "ds4_drafter_step", return_value=False), \
                     patch.object(maya, "ds4_vision_step", return_value=False), \

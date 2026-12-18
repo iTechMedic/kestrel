@@ -11068,6 +11068,19 @@ def ds4_model_step(a, d: Path, m: dict, announce: bool = True):
     files = [d / n for n in m["files"]]
     if any(file_incomplete(m, f) for f in files) and not offer_download(a, name, d, files, m):
         return None
+    #  whole by size is not the model's own bytes, and least of all for 278 GB of GGUF: what the manifest pins is read
+    #  back here whatever its format, so a set of shards copied in from elsewhere, or bit-rotted in place, is named
+    #  before a pack is built from it. ds4_verify_pinned remembers what matched, so this costs one read of the files
+    #  ever - measured 2.0 GB/s on the NVMe this route was validated on, about 2.5 minutes for the 1214 Maya-XS set -
+    #  and nothing on the runs after it. The pack records name, size and mtime only (sources.json), so this is the
+    #  one place in the install where these bytes are checked against the publisher's digests.
+    bad = ds4_verify_pinned(d, m)
+    if bad:
+        fail(f"{d} holds {len(bad)} file{'' if len(bad) == 1 else 's'} that are not the bytes {m['repo']} @ "
+             f"{str(m['revision'])[:12]} publishes: " + "; ".join(bad[:3]) + ("" if len(bad) <= 3 else " …"),
+             f"delete the files named and run {ME} --download-model again: what is missing is fetched and checked "
+             "against the manifest, and nothing else in the folder is touched (deleting a linked table leaves the "
+             "folder it was linked from as it was)")
     if m.get("format") == "ds4-gguf":
         ok(f"{name} ({m['folder']}): {len(files)} files, {sum(f.stat().st_size for f in files) / 1e9:.1f} GB in {d}" +
            (" - an earlier layout of its files, used as it is" if m.get("layout") == "earlier" else ""))
@@ -11079,13 +11092,6 @@ def ds4_model_step(a, d: Path, m: dict, announce: bool = True):
             warn(f"{d} is on a spinning hard disk: the engine reads experts and the Engram tables from it while it "
                  "answers - use an NVMe SSD (--models-dir)")
         return files
-    bad = ds4_verify_pinned(d, m)              # (whole by size is not the model's own bytes - see ds4_verify_pinned)
-    if bad:
-        fail(f"{d} holds {len(bad)} file{'' if len(bad) == 1 else 's'} that are not the bytes {m['repo']} @ "
-             f"{str(m['revision'])[:12]} publishes: " + "; ".join(bad[:3]) + ("" if len(bad) <= 3 else " …"),
-             f"delete the files named and run {ME} --download-model again: what is missing is fetched and checked "
-             "against the manifest, and nothing else in the folder is touched (deleting a linked table leaves the "
-             "folder it was linked from as it was)")
     conf = read_json(d / "config.json")
     method = (conf.get("quantization_config") or {}).get("quant_method")
     if conf.get("model_type") != "deepseek_v41" or method != "exl3":
