@@ -130,13 +130,29 @@ their n-gram table differs, and the setup reads Maya's tables for every variant.
 table in Q8_0 or BF16 needs Maya's tables or one in Q6_K, Q5_K, IQ4_NL or MXFP8: the pack says so and names the option
 (`tools/ds4/pack_gguf.py --engram`).
 
-### DeepSeek-V4.1-Flash-1214 in LibertAIDAI's EXL3 (optional)
+### DeepSeek-V4.1-Flash-1214 in LibertAIDAI's EXL3 (deferred)
 
 [LibertAIDAI's EXL3 2.9 bpw of the 1214 checkpoint](https://huggingface.co/LibertAIDAI/DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw)
 is the same EXL3 reading of the newer model that the 1017 quants above get: its 45 shards (211 GB) are read in place,
 DeepSeek's own 1214 n-gram tables (203 GB) are downloaded beside them, and its DSpark drafter and vision tower are
 inside its own shards - 414 GB of files, about 230 GB of VRAM + RAM, the same numbers as the 1017 2.9 bpw quant,
-because its `config.json` differs from theirs in one field the toolchain never reads. Name it:
+because its `config.json` differs from theirs in one field the toolchain never reads.
+
+**Its offering is deferred** (the owner, 18 Dec 2026): DeepSeek-V4.1-Flash-1214 is offered in its GGUF quants - Maya's
+Maya-XS and unsloth's nine - alone. The reason is measured, not taste: on the rig this pack's greedy answer is not
+reproducible from one start to the next, 21 of the frozen forty benchmark items answering differently across three
+starts whose expert placement was identical, with the learned keep-aside pinned off and the pack unchanged
+([hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md) §9 and
+§14; the same document's §15.1 keeps this apart from the three other start-to-start splits it is easy to confuse with
+it).  Deferred means the setup never lists it, the Models page never offers it, its download cannot be started from the
+page and nothing recommends it - until a suitable quant of this checkpoint has been validated afresh.  A turboderp
+quant of the 1214 is a candidate for that, subject to the same testing as everything else here.
+
+Deferred is not removed.  The EXL3 reader, its diagnostics and its tests are all still in the tree; naming the files
+installs and runs them as they always did; and a PC that set them up before keeps them - the same quant, the same
+config, its row on the page labelled with what is deferred - so an installation nobody asked to change is never
+answered with a different model.  The 1017's EXL3 quants above are untouched by any of this.  Naming the files is still
+how you get them:
 
 ```sh
 ./setup.sh --model deepseek-1214-exl3        # or: --model DeepSeek-V4.1-Flash-1214 --ds4-quant 1214-exl3
@@ -146,8 +162,9 @@ because its `config.json` differs from theirs in one field the toolchain never r
 | --- | ---: | --- |
 | LibertAIDAI's EXL3 2.9 bpw (`deepseek-1214-exl3`): about 230 GB of VRAM + RAM | 414 GB, with DeepSeek's n-gram tables | Linux with NVIDIA RTX 30 / A100 or newer, and AMD |
 
-It is not in the setup's list and not on the Models page until the PC has it, so **Maya-XS stays what 1214 offers and
-defaults to**. Its tables are DeepSeek's 1214 pair, whose file names and sizes are the 1017 pair's to the byte with
+The setup's list and the Models page leave it out on every PC; the only list it joins is a PC's own, where that PC has
+those files set up, so **Maya-XS is what 1214 offers, recommends and defaults to** and no hand-made install is switched
+to it. Its tables are DeepSeek's 1214 pair, whose file names and sizes are the 1017 pair's to the byte with
 other contents: the setup reads a table's sha256 before it links one from another folder, so a 1017 installation
 beside a 1214 one never lends it the wrong tables ([ds4-exl3-packs.md](ds4-exl3-packs.md)).
 

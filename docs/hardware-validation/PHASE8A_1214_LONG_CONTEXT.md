@@ -397,7 +397,9 @@ records what landed where.
 §17's 7D-4 (one `--setup` pulling all 264 GiB, still waiting on ~300 GiB of free storage rather than on any plan,
 and with no measured throughput for the pull); the EXL3 start-to-start divergences - Phase 1's on turboderp's 1017
 pack at 2.25 bpw, and this checkpoint's LibertAIDAI 2.9 bpw pack, which is the one a 1214 release note has to respect
-(`DEEPSEEK_1214_EXL3_VALIDATION.md` §9, §14, and §15.1 for how the two were conflated); the D1 in-vivo GLM check,
+(`DEEPSEEK_1214_EXL3_VALIDATION.md` §9, §14, and §15.1 for how the two were conflated) - whose offering Phase 8D
+deferred on 2026-12-18, so DeepSeek-V4.1-Flash-1214 ships with GGUF Maya-XS as the only quant it offers
+(`maya.DS4_DEFERRED`), its context guidance untouched: 32768 recommended, 65536 measured for Maya-XS; the D1 in-vivo GLM check,
 which still needs a `maya-glm` build the rig's integration tree does not produce; and the greedy placement
 dependence of the 1214 GGUF path (`DEEPSEEK_1214_65K_VALIDATION.md` §5), which two-GPU 1214 deployments still have
 to pin in a release note.

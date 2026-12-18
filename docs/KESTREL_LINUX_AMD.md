@@ -121,7 +121,9 @@ The same two cards run the 1214 checkpoint in Maya's GGUF quant - 278 GB in five
 tables are shards 4 and 5), plus the DSpark drafter (4.25 GB) and the vision tower (0.97 GB): about 264 GiB on the
 SSD, with 121 GB of VRAM + RAM holding the model. On the forty scored items it graded 37/40, the same as
 LibertAIDAI's EXL3 quant of the same checkpoint, in three starts each
-([the comparison](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md)).
+([the comparison](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md)) - that quant's offering is deferred as of
+18 Dec 2026, pending a suitable alternative quant of this checkpoint and renewed validation, so on these cards the 1214
+runs Maya-XS ([its page](MODELS.md#deepseek-v41-flash-1214-in-libertaidais-exl3-deferred)).
 
 ```sh
 ./kestrel.sh --setup --backend hip --model deepseek-1214-maya-xs --gpus 0,1 --context 32768

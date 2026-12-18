@@ -79,7 +79,7 @@ bits the experts keep). The setup recommends one for your PC; to pick one yourse
 
 All of them run on NVIDIA from the V100 / RTX 20 on, and on AMD and Windows (see
 [What you need](#what-you-need)); Hy4-Flash runs on NVIDIA (Linux and Windows) and on AMD on Linux (Strix Halo / Gorgon Halo, Radeon cards) and reads pictures on every card that runs it (8 GB cards included). Inkling-2-Mini runs on AMD on Linux only, on one GPU. DeepSeek's sizes include its Engram (n-gram) tables. The setup also offers unsloth's nine GGUFs of DeepSeek-V4.1-Flash-1214 (with Maya's n-gram tables, drafter and vision tower), unsloth's GGUF of 1017 and
-turboderp's and LibertAIDAI's EXL3 quants of DeepSeek, orcarouter's abliterated DeepSeek, Mia-AiLab's EXL3 quant of MiniMax,
+turboderp's and LibertAIDAI's EXL3 quants of 1017, orcarouter's abliterated DeepSeek, Mia-AiLab's EXL3 quant of MiniMax,
 turboderp's EXL3 quants of GLM, Qwen-3.8-Flash-Next (CYBER-FROST) as its Q5_K_M GGUF and Qwen-3.8-Flash-Next
 itself as unsloth's UD-IQ2_XS GGUF, both with pictures
 ([its settings](docs/SETTINGS.md#qwen-38-flash-next-cyber-frost)), and Tencent's own Q4_K_M of Hy4-flash (AngelSlim's GGUF)

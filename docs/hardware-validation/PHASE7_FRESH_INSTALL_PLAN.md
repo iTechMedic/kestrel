@@ -907,7 +907,11 @@ The three per-run caches (`lane-times.txt`, `lt-picks.txt`, `vram-late.txt`) dif
   loaded `deepseek-v4.1-flash-1214` with `n_ctx` 32768, and the catalogue the page draws its rows from -
   `/api/catalog`, 80 rows - carries the route this phase added: `deepseek-1214-exl3 · DeepSeek V4.1 1214 · EXL3 2.9 bpw
   · by LibertAIDAI`, beside the 1214 GGUF routes. The page's own HTML is a script shell, so the row was read where the
-  page reads it rather than out of markup. One harness note: serving a config straight out of an evidence folder makes
+  page reads it rather than out of markup. **Read with Phase 8D (18 Dec 2026):** that row and the test named above are
+  gone - the EXL3 quant of this checkpoint is deferred and the catalogue lists it on no PC that does not already have
+  those files (`maya.DS4_DEFERRED`, `docs/MODELS.md`), so the row this item read is one less than it counted, and the
+  page's own contract test is `ModelsPage.test_the_deferred_route_is_offered_nowhere`. What this section measured stays
+  as it was measured. One harness note: serving a config straight out of an evidence folder makes
   `/api/models` answer `models: []`, because `Service.models_root()` is the folder the served config sits in
   (`serve/server.py:4170-4176`); the check was redone with the config in a models root, which is what the first
   version of it should have been.

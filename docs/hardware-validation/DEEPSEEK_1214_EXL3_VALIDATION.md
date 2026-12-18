@@ -392,7 +392,12 @@ Inferred, and labelled as such wherever it appears:
      unknown.  It rests on this document's own starts, not on Phase 1's note about the 1017: different pack, quant,
      drafter, context and instrument, and Phase 1's every divergent pair had a placement difference to point at
      (§15.1).  Decided on 2026-12-17 to be a **documented limitation of that route rather than a release gate**, since
-     the shipped route is GGUF and its output was byte-identical in every start: it does not block a release.  What it
+     the shipped route is GGUF and its output was byte-identical in every start: it does not block a release.  Phase 8D
+     went further on 2026-12-18 and **deferred the offering**: DeepSeek-V4.1-Flash-1214 is offered in its GGUF quants
+     alone, this pack is listed by neither the setup nor the Models page and recommended nowhere
+     (`maya.DS4_DEFERRED`, `maya_quants.DS4_DEFERRED_QUANTS`), while the reader, its diagnostics, its tests and every
+     install made before it stay as they were.  A quant of this checkpoint - turboderp's a candidate - returns through
+     renewed validation, not by editing that list; what this item bars is unchanged meanwhile.  What it
      does bar, unchanged: any release note describing EXL3 greedy output as reproducible - two EXL3 packs of two
      different makers diverged start to start - and any parity test on this route that is not placement-and-start
      aware.  §9's determinism probe remains the cheap way to split the causes, and it needs inference runs nobody has
