@@ -830,13 +830,16 @@ DS4_DEFAULT_CONTEXT = 65536
 DS4_RECOMMENDED_CONTEXT = 262144
 DS4_KV_BYTES = 1126                                 # a position's caches on each GPU (~1.1 KB: FP4 KV, index keys)
 # (the one pack and backend with a measured limit beside that: the 1214 Maya-XS pack on AMD never holds the VRAM
-# reserve its setup asked for on the layer card, at 32768 already - what a start leaves free there, over four starts
-# of one pack at one context: 2729 MiB where 3072 is asked, 871 MiB where 1024 is asked, and 590-629 MiB where 1024
-# was asked on the EXL3 pack (docs/hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md §12; the four starts:
-# docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §16). It is a sizing target, not a floor a run stays above:
-# asking more moves experts onto the APU helper - 273 of them, 1.94 GB of them - and costs about 2% of decode
-# speed, and the requests then allocate 307 MiB into what is left.  A longer context puts more experts on that
-# card. Its caches are not the limit -
+# reserve its setup asked for on the layer card, at 32768 already - what a start leaves free there, over eight starts
+# of one pack at one context, four of them through the whole forty-item corpus: 2516-2729 MiB where 3072 is asked,
+# 466-871 MiB where 1024 is asked, and 590-629 MiB where 1024 was asked on the EXL3 pack
+# (docs/hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md §12; the eight starts:
+# docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §16 and §18). It is a sizing target, not a floor a run stays
+# above: asking more moves experts onto the APU helper - 302 of them, 2.15 GB of them, for 273 and 1.94 GB over the
+# shorter run - and costs 2.2% of decode speed; what a run then allocates into what the plan left is 307 MiB on a
+# warm start and 500-520 MiB once the page cache has gone, which is the quantity src/core/vram_late.hpp measures and
+# re-measures per pack and configuration (384 MiB with no drafter, 224-448 with one, on this card).  A longer
+# context puts more experts on that card. Its caches are not the limit -
 # 0.55 GB at 256K - so ds4_recommended_context cannot see it: there the setup stops its recommendation here. Other
 # backends, other DeepSeek packs, and a --context that is asked for keep their own answer; see ds4_context_ceiling)
 DS4_HIP_SAFE_CONTEXT = {"1214-maya-xs": 32768}
@@ -11477,10 +11480,11 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     ctx = choose_context(a, prev_ctx, DS4_CONTEXTS, rec)
     if ceiling is not None and ctx > ceiling:
         warn(f"{Q.shown('deepseek', quant)} at {context_label(ctx)} on these AMD cards: the experts this pack keeps "
-             "in VRAM leave the layer card under the reserve its setup asked for - measured 2729 MiB free where "
-             "3072 is asked, at 32768 already - so the desktop runs on what is left over; "
+             "in VRAM leave the layer card under the reserve its setup asked for - measured 2516-2729 MiB free where "
+             "3072 is asked, and 466-871 MiB where 1024 is, at 32768 already - so the desktop runs on what is left "
+             "over; the reserve sizes where the experts go, it does not hold that much free during a run. "
              f"{context_label(ceiling)} is what has been measured here "
-             "(docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §16). Your context, your call")
+             "(docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §16 and §18). Your context, your call")
     why = ("the longest this pack holds its VRAM reserve for on these AMD cards" if ceiling is not None
            else "recommended for this PC's memory")
     ok(f"context: {ctx} tokens" + (f" ({why})" if ctx == rec else "") +
