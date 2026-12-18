@@ -304,7 +304,9 @@ class OtherQuantsTest(unittest.TestCase):
         sys.path.insert(0, str(model_pull.ROOT))
         import maya
         ds4 = {k for k, _ in model_pull.DS4_OTHER}
-        self.assertEqual(ds4, set(maya.DS4_QUANTS) - set(maya.DS4_MAYA) - set(maya.DS4_BY_HAND))
+        #  a deferred quant is out of what the page offers, by name: maya.DS4_DEFERRED is the one list of them
+        self.assertEqual(ds4, set(maya.DS4_QUANTS) - set(maya.DS4_MAYA) - set(maya.DS4_BY_HAND) - set(maya.DS4_DEFERRED))
+        self.assertEqual({k for _, _, k, _ in model_pull.DS4_DEFERRED_OTHER}, set(maya.DS4_DEFERRED))
         self.assertEqual(set(model_pull.GLM_EXL3), {k for k in maya.MODELS if maya.is_exl3(k)} - set(maya.MODELS_BY_HAND))
         self.assertIn("exl3", maya.MM3_QUANTS)
         self.assertEqual(set(model_pull.GATED), set(maya.DS4_ABL))
@@ -318,6 +320,8 @@ class OtherQuantsTest(unittest.TestCase):
         self.assertEqual(c["deepseek-gguf-q8"]["name"], "DeepSeek V4.1 · UD-Q8_K_XL")
         self.assertIn("deepseek-gguf-iq1_s", c)
         self.assertNotIn("deepseek-gguf-q4", c)                   # (by hand only, as in the setup's list)
+        self.assertNotIn("deepseek-1214-exl3", c)                 # (deferred: no row at all on a PC without it)
+        self.assertNotIn("deepseek-1214-exl3", {m["id"] for m in self.cat(backend="hip", ccs=())})
         self.assertNotIn("glm-exl3-sc_4.10bpw", c)
         self.assertIn("HF_TOKEN", c["deepseek-abliterated-128g"]["note"])
         self.assertEqual(c["minimax-exl3"]["name"], "MiniMax M3.1 · EXL3 3.5 bpw")

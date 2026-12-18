@@ -37,10 +37,15 @@ DS4_OTHER = (("exl3-2.25", "turboderp"), ("exl3", "LibertAIDAI"), ("exl3-3.5", "
              *((f"1214-gguf-{k}", "unsloth") for k in ("iq1_s", "iq1_m", "iq2_xxs", "q2_k_xl", "iq3_xxs", "iq3_s",
                                                         "q3_k_xl", "q4", "q8")),    # (all nine, smallest first:
                                                                                      #  maya.DS4_1214_UD_LISTED)
-             # (LibertAIDAI's EXL3 of the same model: the optional route beside Maya-XS - maya.DS4_1214_EXL3, the setup
-             #  id Q.DS4_1214_EXL3_QUANT's "deepseek-1214-exl3".  It was in maya's list and not here, so the page never
-             #  offered it and serve/test_model_api.py's cross-check of the two lists failed.)
-             (Q.DS4_1214_EXL3_QUANT[1], "LibertAIDAI"))   # (its key: "1214-exl3")
+             # (LibertAIDAI's EXL3 of the same model is not offered here any more - its offering is deferred, the owner,
+             #  18 Dec 2026: Q.DS4_DEFERRED_QUANTS, docs/hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md §9 and §14.
+             #  A PC that set it up before still gets its row, below: DS4_DEFERRED_OTHER.)
+             )
+# The deferred 1214 files (Q.DS4_DEFERRED_QUANTS): offered nowhere - not in DS4_OTHER, so no row on the page and
+# Puller.start refuses their ids - except on the PC that has them, where the row says what the deferral means and its
+# setup command is the setup id itself (`--model deepseek-1214-exl3`).  The page never substitutes another model for a
+# config that names one of these.
+DS4_DEFERRED_OTHER = tuple((Q.setup_id("deepseek", k), "deepseek", k, "LibertAIDAI") for k in Q.DS4_DEFERRED_QUANTS)
 GLM_EXL3 = ("EXL3-3.05bpw", "EXL3-4.05bpw")
 # (Qwen3.8-Flash-Next itself: unsloth's UD-IQ2_XS only - its other UD quants run on the same code but are not listed;
 #  the setup id: maya_quants.QWEN_UD_IDS[0])
@@ -271,6 +276,12 @@ def catalog(root: Path, glm_sizes: dict | None = None, cfg: dict | None = None, 
                     "note": _note(fam, key, backend), "installed": (fam, key) in have,
                     "size_gb": sizes.get(key) if fam == "glm" else extra.get(ident),
                     **({"section": DS4_1214_SECTION} if fam == "deepseek" and key in Q.DS4_1214_QUANTS else {})})
+    for ident, fam, key, by in DS4_DEFERRED_OTHER:      # (a deferred file: a row only where a config runs it, and the
+        if (fam, key) in have and _offered(fam, key, backend, ccs):   #  page leaves it there rather than lose it
+            out.append({"id": ident, "family": fam, "name": _other_name(fam, key), "group": "other", "by": by,
+                        "note": "; ".join(x for x in (_note(fam, key, backend), Q.DS4_DEFERRED_NOTE) if x),
+                        "installed": True, "deferred": True, "size_gb": extra.get(ident),
+                        "section": DS4_1214_SECTION})
     # GLM-5.3 (744B, glm-dsa): its downloads (maya.G53_MODELS) - NVIDIA from V100 on and AMD, not
     # on Metal; the id is the setup's --model name in lower case (Puller.start lowers what it is given); Maya's own
     # quant of it ("maya": GLM-5.3-Maya-XS) among Maya's, the others by their makers

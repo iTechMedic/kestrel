@@ -218,8 +218,10 @@ class TablesStep(unittest.TestCase):
 
 class ModelsPage(unittest.TestCase):
     """The 1214 rows as the Models page shows them, in its own order. Phase 7D found the page carrying every route of
-    this model except the EXL3 one - `maya.DS4_QUANTS` listed the quant, `model_pull.DS4_OTHER` did not - so the EXL3
-    row is part of what this pins, not an exception to it."""
+    this model except the EXL3 one - `maya.DS4_QUANTS` listed the quant, `model_pull.DS4_OTHER` did not - and Phase 8D
+    deferred that route (the owner, 18 Dec 2026): DeepSeek-V4.1-Flash-1214 is offered with GGUF Maya-XS and unsloth's
+    GGUFs alone, so what these tests pin is the page offering those, and carrying the EXL3 row only on the PC that has
+    those files set up."""
 
     def test_rows_and_setup_command(self):
         tmp = Path(tempfile.mkdtemp())
@@ -227,9 +229,9 @@ class ModelsPage(unittest.TestCase):
         cat = {r["id"]: r for r in model_pull.catalog(tmp, {}, {"backend": "cuda"}, [86], other_sizes={})}
         rows = [r["id"] for r in cat.values() if r.get("section") == model_pull.DS4_1214_SECTION]
         xs = ["deepseek-1214-maya-xs"] if maya.ds4_maya_published("1214-maya-xs") else []   # (Maya-XS first once pinned)
-        exl3 = Q.setup_id("deepseek", maya.DS4_1214_EXL3)
-        #  the nine unsloth rows smallest first, and the EXL3 route after them: it is a pack of this model, listed
-        self.assertEqual(rows, xs + [Q.setup_id("deepseek", k) for k in maya.DS4_1214_UD_LISTED] + [exl3])
+        #  Maya-XS then the nine unsloth rows smallest first; the deferred EXL3 route is in none of them (§15.1's reason)
+        self.assertEqual(rows, xs + [Q.setup_id("deepseek", k) for k in maya.DS4_1214_UD_LISTED])
+        self.assertNotIn(Q.setup_id("deepseek", maya.DS4_1214_EXL3), cat)
         for k in maya.DS4_1214_UD:
             ident = Q.setup_id("deepseek", k)
             self.assertEqual((cat[ident]["by"], cat[ident]["group"]), ("unsloth", "other"))
@@ -239,17 +241,40 @@ class ModelsPage(unittest.TestCase):
             self.assertNotIn("--ds4-quant", cmd)
         self.assertGreater(model_pull._other_sizes().get("deepseek-1214-ud-iq1_m", 0), 280)   # (140 + 161 tables)
 
-    def test_the_exl3_route_is_a_row_of_its_own(self):
-        """The row the page was missing: its own maker, its own name, and a setup command that asks for the id the
-        setup resolves - the route is optional, but a page that hides it is how it stayed untested."""
+    def test_the_deferred_route_is_offered_nowhere(self):
+        """Deferred means no row, no download the page can start and no recommendation, on every backend - while the
+        1017's EXL3 routes, same maker and format, are untouched: deferring one pack is not deferring the reader."""
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp, True)
+        exl3 = Q.setup_id("deepseek", maya.DS4_1214_EXL3)
+        for backend, ccs in (("cuda", [86]), ("hip", [])):
+            ids = [r["id"] for r in model_pull.catalog(tmp, {}, {"backend": backend}, ccs, other_sizes={})]
+            self.assertNotIn(exl3, ids)
+            self.assertNotIn(exl3, {k for k, _ in model_pull.DS4_OTHER})
+        with self.assertRaises(ValueError):            # (Puller.start takes only what the page lists)
+            model_pull.Puller(tmp).start(exl3, {"backend": "cuda"})
+        cat = {r["id"]: r for r in model_pull.catalog(tmp, {}, {"backend": "cuda"}, [86], other_sizes={})}
+        self.assertEqual((cat["deepseek-exl3"]["by"], cat["deepseek-exl3"]["group"]), ("LibertAIDAI", "other"))
+        self.assertEqual(cat["deepseek-exl3"]["name"], "DeepSeek V4.1 · EXL3 2.9 bpw")
+        self.assertEqual(cat["deepseek-exl3-3.5"]["by"], "LibertAIDAI")
+        self.assertEqual(cat["deepseek-exl3-2.25"]["by"], "turboderp")
+
+    def test_an_install_made_before_keeps_its_own_row(self):
+        """A config that names the deferred files keeps them: its row, its maker, its name, the deferral in its note,
+        and a setup command for that id - the page never answers an existing install with another model."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        (tmp / "maya-ds4-exl3-1214.json").write_text(json.dumps(
+            {"exe": "maya-ds4", "args": ["--pack", "pack"],
+             "installer": {"family": "deepseek", "ds4_quant": maya.DS4_1214_EXL3}}), encoding="utf-8")
         cat = {r["id"]: r for r in model_pull.catalog(tmp, {}, {"backend": "cuda"}, [86], other_sizes={})}
         exl3 = Q.setup_id("deepseek", maya.DS4_1214_EXL3)
-        self.assertIn(exl3, cat)
-        self.assertEqual((cat[exl3]["by"], cat[exl3]["group"]), ("LibertAIDAI", "other"))
+        self.assertEqual((cat[exl3]["by"], cat[exl3]["group"], cat[exl3]["installed"], cat[exl3]["deferred"],
+                          cat[exl3]["section"]), ("LibertAIDAI", "other", True, True, model_pull.DS4_1214_SECTION))
         self.assertEqual(cat[exl3]["name"], "DeepSeek V4.1 1214 · EXL3 2.9 bpw")
-        cmd = model_pull.setup_command(exl3, {})
+        self.assertIn("deferred", cat[exl3]["note"])
+        self.assertNotIn("recommended", cat[exl3])
+        cmd = model_pull.setup_command(exl3, {})       # (not in model_pull.OTHER: the setup id is the whole ask)
         self.assertEqual(cmd[cmd.index("--model") + 1], exl3)
         self.assertNotIn("--ds4-quant", cmd)
 
@@ -383,6 +408,53 @@ class Maya1214FirstAndRecommended(unittest.TestCase):
         k, got = self.choose(True, prev=prev)
         self.assertEqual(k, "1214-gguf-q2_k_xl")   # (set up before: the default on a re-run)
         self.assertEqual(got["rows"][0][1], "recommended")   # (Maya-XS still marked)
+
+    def test_a_deferred_quant_is_never_offered_or_recommended(self):
+        """The owner, 18 Dec 2026: DeepSeek-V4.1-Flash-1214 is offered with its GGUFs alone, so the deferred EXL3 pack
+        (maya.DS4_DEFERRED) is neither a row to pick nor the answer on any PC, before or after Maya-XS is published and
+        whatever the memory - and the rows that are offered are exactly the ones that were before."""
+        for xs, ram in ((True, 512.0), (True, 64.0), (False, 512.0)):
+            k, got = self.choose(xs, ram=ram)
+            names = [r[0].split(" (")[0] for r in got["rows"]]
+            self.assertNotIn(Q.shown("deepseek", maya.DS4_1214_EXL3), names)
+            self.assertNotEqual(k, maya.DS4_1214_EXL3)
+            if xs:
+                self.assertEqual(k, "1214-maya-xs")               # (Maya-XS answers ...)
+            else:
+                self.assertIn(k, maya.DS4_1214_UD_LISTED)         # (... else one of unsloth's GGUFs)
+            self.assertEqual([n for n in names if "EXL3" in n], [])   # (no EXL3 row of this checkpoint at all)
+            self.assertTrue(all(maya.DS4_DEFERRED_NOTE not in r[2] for r in got["rows"]))   # (nothing to label)
+
+    def test_a_deferred_quant_set_up_before_stays_and_says_so(self):
+        """The other half of the deferral: a PC that has those files set up keeps them as its own default - not
+        Maya-XS - labelled, so a hand-made install is neither lost nor silently switched to another model."""
+        k, got = self.choose(True, prev={"installer": {"ds4_quant": maya.DS4_1214_EXL3}})
+        self.assertEqual(k, maya.DS4_1214_EXL3)                # (its own files again, as every other quant's)
+        names = [r[0].split(" (")[0] for r in got["rows"]]
+        row = got["rows"][names.index(Q.shown("deepseek", maya.DS4_1214_EXL3))]
+        self.assertIsNone(row[1])                              # (in the list, but not the recommendation)
+        self.assertIn(maya.DS4_DEFERRED_NOTE, row[2])          # (and the row says why it is there)
+        self.assertEqual(got["rows"][0][1], "recommended")     # (Maya-XS still is)
+        self.assertEqual(got["default"], names.index(Q.shown("deepseek", maya.DS4_1214_EXL3)))
+        self.assertTrue(any(maya.DS4_DEFERRED_NOTE in line for line in got["intro"]))
+
+    def test_the_deferred_files_are_still_a_command(self):
+        """Deferred is not removed: --ds4-quant names them and is taken at its word without a question, the setup id and
+        the folder name still resolve to them, and an install's config reads back its own quant - so an existing config
+        is never re-resolved to Maya-XS, and the 1017's own EXL3 quants are untouched."""
+        a = SimpleNamespace(ds4_quant=maya.DS4_1214_EXL3, ds4_1214=False, yes=True, check=False, backend=None)
+        self.assertEqual(maya.choose_ds4_quant(a, {}), maya.DS4_1214_EXL3)
+        self.assertEqual(Q.resolve("deepseek-1214-exl3"), ("deepseek", maya.DS4_1214_EXL3))
+        self.assertEqual(Q.full_name("deepseek", maya.DS4_1214_EXL3), "DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw")
+        cfg = {"exe": "maya-ds4", "args": ["--pack", "p"],
+               "installer": {"family": "deepseek", "ds4_quant": maya.DS4_1214_EXL3}}
+        self.assertEqual((Q.family_of(cfg), Q.config_key(cfg)), ("deepseek", maya.DS4_1214_EXL3))
+        self.assertIn(maya.DS4_1214_EXL3, maya.DS4_1214_QUANTS)     # (the reader still knows this pack)
+        self.assertIn(maya.DS4_1214_EXL3, maya.DS4_QUANTS)          # (and --ds4-quant still takes it)
+        self.assertEqual(maya.DS4_DEFERRED, tuple(Q.DS4_DEFERRED_QUANTS))   # (one list of them, not two)
+        for k in ("exl3", "exl3-3.5", "exl3-2.25"):                 # (the 1017's EXL3 quants: no deferral touches them)
+            self.assertNotIn(k, maya.DS4_DEFERRED)
+            self.assertNotIn(k, maya.DS4_1214_QUANTS)
 
     def test_before_maya_xs_is_published(self):
         k, got = self.choose(False, ram=192.0)

@@ -438,7 +438,7 @@ OTHERS = {("deepseek", "gguf-q8"): "UD-Q8_K_XL", ("deepseek", "gguf-q4"): "UD-Q4
           ("ik2", "iq2_xxs-mix"): "IQ2_XXS-mix",        # (Inkling-2-Small's GGUF, peasantsmith/Inkling-2-Small-GGUF)
            ("ik2", "iq1_s-mix"): "IQ1_S-mix",            # (its smaller GGUF, the same repo: 129.7 GB)
            ("deepseek", "1214-exl3"): "EXL3 2.9 bpw",    # (LibertAIDAI's EXL3 of DeepSeek-V4.1-Flash-1214: --ds4-quant
-           # 1214-exl3, maya.DS4_1214_EXL3; never in the setup's list, so Maya-XS stays 1214's default)
+           # 1214-exl3, maya.DS4_1214_EXL3; its offering deferred - DS4_DEFERRED_QUANTS - so Maya-XS is 1214's only one)
            **{(QWEN4, n.lower()): n for n in QWEN4_NAMES.values()},   # (unsloth's 23 GGUFs, ISTA's, the FITQ ones)
           **{("deepseek", f"1214-gguf-{k}"): f"unsloth {n}" for k, n in (   # (unsloth's GGUFs of DeepSeek-V4.1-Flash-1214:
               ("q8", "UD-Q8_K_XL"), ("q4", "UD-Q4_K_XL"), ("iq1_s", "UD-IQ1_S"), ("iq1_m", "UD-IQ1_M"),   # DS4_1214_UD_QUANTS)
@@ -455,6 +455,18 @@ DS4_1214_UD_QUANTS = tuple(("deepseek", f"1214-gguf-{k}", n, f"deepseek-1214-{n.
 # LibertAIDAI's EXL3 quant of the same model (maya.DS4_1214_EXL3): (family, the setup's key, the name its files carry,
 # the setup id).  Not a Maya tier: tier() and shown() leave it to OTHERS, so it reads "DeepSeek V4.1 1214 · EXL3 2.9 bpw"
 DS4_1214_EXL3_QUANT = ("deepseek", "1214-exl3", "EXL3-2.9bpw", "deepseek-1214-exl3")
+# The quant of this checkpoint whose offering is deferred (the owner, 18 Dec 2026): DeepSeek-V4.1-Flash-1214 with GGUF
+# Maya-XS is what Kestrel offers, and this quant is offered nowhere - not the setup's list, not the Models page, not a
+# recommendation, not a download the page can start.  Deferred is not removed: the reader, its diagnostics and its
+# tests stay in the tree, `--ds4-quant 1214-exl3` and `--model deepseek-1214-exl3` still resolve, and a config that was
+# set up with it runs as it did - which is why maya.choose_ds4_1214_quant keeps it in the list of a PC that already has
+# it, with DS4_DEFERRED_NOTE on the row.  The reason is measured, not a preference:
+# docs/hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md §9 and §14 - 21 of the frozen forty items answered
+# differently across three starts whose placement was identical.  A quant of this checkpoint returns through renewed
+# validation, turboderp's among the candidates, and not by editing this line.
+DS4_DEFERRED_QUANTS = (DS4_1214_EXL3_QUANT[1],)
+DS4_DEFERRED_NOTE = ("deferred: awaiting a suitable quant of this checkpoint and renewed validation - its files, its "
+                     "setup command and an install made before it work exactly as they did")
 DS4_1214_QUANTS = ("1214-maya-xs", DS4_1214_EXL3_QUANT[1]) + tuple(k for _, k, _, _ in DS4_1214_UD_QUANTS)
 # DeepSeek-V4.1-Flash-1214 by the model's own names: the model, its files then asked (Maya-XS on top, recommended -
 # maya.choose_ds4_1214_quant); resolve gives it as ("deepseek", DS4_1214_MODEL_KEY).  By Maya-XS's names: Maya-XS

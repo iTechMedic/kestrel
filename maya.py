@@ -761,12 +761,20 @@ DS4_1214 = "DeepSeek-V4.1-Flash-1214"
 DS4_1214_MANIFEST = ROOT / "tools" / "ds4" / "download_1214.json"
 # LibertAIDAI's EXL3 quant of the same 1214 model (tools/ds4/download_1214_exl3.json: its 45 shards, read in place, and
 # the two n-gram tables of DeepSeek's own 1214 checkpoint - the 1017 tables carry the same file names and the same sizes
-# to the byte, which is what ds4_link_engram's digest check stands guard over).  Optional: --ds4-quant 1214-exl3 installs
-# it, and the 1214 list shows it only on a PC that has it set up, so Maya-XS stays what the setup offers and defaults to
-# for 1214 (the owner, 16 Dec 2026).
+# to the byte, which is what ds4_link_engram's digest check stands guard over).  Its offering is deferred (the owner,
+# 18 Dec 2026): DeepSeek-V4.1-Flash-1214 ships with GGUF Maya-XS as the one quant Kestrel offers, because this pack's
+# greedy answer is not reproducible start to start (docs/hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md §9, §14).
+# Deferred, not taken out: --ds4-quant 1214-exl3 and --model deepseek-1214-exl3 install it as they did, a config set up
+# with it runs as it did, and the 1214 list still shows it - to the PC that has it set up, and only there - so nothing a
+# user configured by hand is quietly switched to another model (DS4_DEFERRED).
 DS4_1214_EXL3 = "1214-exl3"
 DS4_1214_EXL3_MANIFEST = ROOT / "tools" / "ds4" / "download_1214_exl3.json"
 DS4_1214_EXL3_DIR = "DeepSeek-V4.1-Flash-1214-EXL3-2.9bpw"
+# The 1214 quants that are no longer offered, and the one sentence that says so wherever a surface still shows one:
+# maya_quants.DS4_DEFERRED_QUANTS carries the reason and its evidence.  Nothing lists these as a choice or recommends
+# them; choosing one by hand is still honoured, and an install made before is kept (choose_ds4_1214_quant).
+DS4_DEFERRED = tuple(Q.DS4_DEFERRED_QUANTS)
+DS4_DEFERRED_NOTE = Q.DS4_DEFERRED_NOTE
 # unsloth's GGUFs of DeepSeek-V4.1-Flash-1214 (download_1214.json's "unsloth": each pinned, its own n-gram table shard
 # left out - Maya's Q6_K tables, drafter and vision tower from Maya's 1214 repo instead, its "side"), in
 # <models>/DeepSeek-V4.1-Flash-1214-GGUF/<variant>.  Their tensor types are those of unsloth's 1017 files layer by layer.
@@ -10021,11 +10029,13 @@ def choose_ds4_1214_quant(a, prev: dict) -> str:
     15 Dec 2026), then unsloth's GGUFs the list shows (DS4_1214_UD_LISTED; one set up before too).  A PC with another
     1214 file set up keeps it as the default (Maya-XS still marked recommended).  Before Maya-XS is published: unsloth's
     alone, none marked, the default the largest that fits this PC's VRAM + RAM (fit_recommendation), and a line that
-    says Maya-XS comes."""
+    says Maya-XS comes.  A deferred quant (DS4_DEFERRED: LibertAIDAI's EXL3 of this checkpoint) is offered by none of
+    that and never recommended; it joins the list only as the file this PC already has set up, so a hand-made install
+    is neither dropped nor silently swapped for Maya-XS."""
     before = (prev.get("installer") or {}).get("ds4_quant")
     xs = ds4_maya_published("1214-maya-xs")
-    keys = (["1214-maya-xs"] if xs else []) + ds4_1214_ud_offered()
-    if before in DS4_1214_QUANTS and before not in keys:   # (set up before: kept in the list)
+    keys = [k for k in (["1214-maya-xs"] if xs else []) + ds4_1214_ud_offered() if k not in DS4_DEFERRED]
+    if before in DS4_1214_QUANTS and before not in keys:   # (set up before: kept in the list, a deferred one too)
         keys.append(before)
     if getattr(a, "backend", None) == "intel":         # (an Arc card: the quants run there - INTEL_DS4_QUANTS)
         keys = [k for k in keys if k in INTEL_DS4_QUANTS]
@@ -10042,7 +10052,7 @@ def choose_ds4_1214_quant(a, prev: dict) -> str:
     except Exception:  # noqa: BLE001 - the RAM does not read: the usual pick
         ram = 0.0
     sizes = {k: ds4_memory_gb(k) for k in keys}
-    rec = "1214-maya-xs" if xs else None
+    rec = "1214-maya-xs" if xs and "1214-maya-xs" not in DS4_DEFERRED else None   # (a deferred quant: never the pick)
     fits = fit_recommendation(sizes, gpus, ram, ds4_kv_gb(DS4_DEFAULT_CONTEXT, len(gpus)), None)
     tables = ds4_1214_tables_gb()
     rows = []
@@ -10058,6 +10068,8 @@ def choose_ds4_1214_quant(a, prev: dict) -> str:
                                             f"{sizes[k]:.0f} GB of VRAM + RAM hold it, plus DeepSeek's {tab:.0f} GB of "
                                             "n-gram tables read from the SSD; the EXL3 reader: Linux with NVIDIA RTX 30 "
                                             "/ A100 or newer, or AMD")
+            if k in DS4_DEFERRED:                      # (its offering is deferred: the row says what that means)
+                about += f"; {DS4_DEFERRED_NOTE}"
         else:
             mk = ds4_gguf_model(k)
             gb = mk["download_gb"] - mk["files"].get(ds4_own_table(k) or "", 0) / 1e9 + tables
@@ -10070,6 +10082,8 @@ def choose_ds4_1214_quant(a, prev: dict) -> str:
              "not fit in VRAM are read from RAM and the SSD."]
     if not xs:
         intro.append("Maya's own Maya-XS (~121 GB in memory) is not published yet: run the setup again once it is.")
+    if any(k in DS4_DEFERRED for k in keys):           # (this PC has a deferred file set up: it stays, and is labelled)
+        intro.append(f"{Q.shown('deepseek', DS4_DEFERRED[0])} is here because this PC set it up: {DS4_DEFERRED_NOTE}.")
     return keys[choose(f"Which files of {DS4_1214}?", intro, rows, keys.index(default), a.yes or a.check)]
 
 
