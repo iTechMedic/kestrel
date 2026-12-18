@@ -10973,7 +10973,13 @@ def ds4_dir(a, models: Path, prev: dict, quant: str = "exl3") -> Path:
         return Path(a.model_dir).expanduser().resolve()
     args = prev.get("args") or []
     if "--pack" in args[:-1] and (prev.get("installer") or {}).get("ds4_quant", "exl3") == quant:
-        d = Path(args[args.index("--pack") + 1]).parent
+        #  canonical, as every other folder this returns is (--model-dir resolves just above, models at set_up_ds4): a
+        # pack's path comes back out of a config file, and one folder can be spelled two ways - macOS hands out folders
+        # under /var, a link to /private/var, and a user's models folder is often a link of their own. A model sitting
+        # directly in --models-dir then reads as a folder *inside* models-dir, and ds4_vision_dir sent its vision tower
+        # to models-dir's own parent: outside the folder the pack shares it from, where the next quant looking for it
+        # finds nothing and downloads a second copy. (mm3_dir below had the same asymmetry.)
+        d = Path(args[args.index("--pack") + 1]).parent.resolve()
         if (d / "config.json").exists() or (quant not in DS4_EXL3 and ds4_shards(d)):
             return d
     if quant in DS4_EXL3:
@@ -11798,7 +11804,8 @@ def mm3_dir(a, models: Path, prev: dict, quant: str = "exl3") -> Path:
     args = prev.get("args") or []
     inst = prev.get("installer") or {}
     if "--pack" in args[:-1] and inst.get("mm3_quant", "exl3") == quant and not inst.get("own"):   # (not a folder of your own)
-        d = Path(args[args.index("--pack") + 1]).parent
+        #  canonical, as in ds4_dir: one folder, one spelling
+        d = Path(args[args.index("--pack") + 1]).parent.resolve()
         if (d / "config.json").exists() or (quant != "exl3" and any(d.glob("*.gguf"))):
             return d
     return models / (MM3_DIR if quant == "exl3" else MM3_QUANTS[quant])

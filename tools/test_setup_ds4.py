@@ -8,6 +8,7 @@ No GPU, no network.
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -23,7 +24,7 @@ import maya  # noqa: E402
 def args(**kw):
     base = dict(model=None, model_dir=None, gguf_dir=None, draft=None, backend="cuda", yes=True, port=None, host=None,
                 api_key=None, env=[], no_vision=False, vram_reserve_mib=None, parallel=None, gpus=None, gpu=None,
-                ds4_quant=None)
+                context=None, ds4_quant=None)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -684,6 +685,197 @@ class ModelStepChecksTheBytes(unittest.TestCase):
         self.assertEqual([line for line in heard if "sha256" in line], [])
 
 
+class AVerificationIsOfBytesNotOfAName(unittest.TestCase):
+    """What `.maya-verified.json` may never do: let a file pass because a file of that *name* was once believed. Phase 7
+    put the 1214 shards - 278 GB on the route the documentation recommends - behind this pass, so the memory guards
+    something now, and `record_believes` (maya.py:5117) is the whole of the argument: the record must still answer to
+    size, mtime_ns, ctime_ns, inode and device, and name a digest somebody is asking for today. Each of those fields is
+    there for one way a weaker memory gave a false pass (tools/maya_import.py:25), and every file below has the pinned
+    name and the pinned length: what differs is the bytes, and the record's right to speak for them."""
+
+    NAME = sorted(maya.ds4_gguf_model("1214-maya-xs")["files"])[0]
+    BYTES = b"the publisher's own bytes, exactly forty of these"
+
+    def install(self) -> tuple[Path, dict]:
+        """A model folder holding the pinned file - its pinned size and digest rewritten to these bytes, so the entry
+        stays a pinned one - verified once, which is the state every case below then makes stale."""
+        m = maya.ds4_gguf_model("1214-maya-xs")
+        m = dict(m, files={self.NAME: len(self.BYTES)}, sha256={self.NAME: hashlib.sha256(self.BYTES).hexdigest()})
+        d = Path(tempfile.mkdtemp()) / "Maya-XS"
+        d.mkdir(parents=True)
+        (d / self.NAME).write_bytes(self.BYTES)
+        with patch.object(maya, "say", lambda *a: None):
+            self.assertEqual(maya.ds4_verify_pinned(d, m), [])
+        return d, m
+
+    def record(self, d: Path) -> dict:
+        return json.loads((d / maya.VERIFIED).read_text(encoding="utf-8"))[self.NAME]
+
+    def check(self, d: Path, m: dict, heard: list) -> list:
+        with patch.object(maya, "say", heard.append):
+            return maya.ds4_verify_pinned(d, m)
+
+    def test_bytes_swapped_in_at_the_same_length_are_read_again(self):
+        """The file of the pinned name and the pinned length, with its modification time put back to what the record
+        holds - a copy that keeps its stamps, `rsync -a`, a `touch -r` - and none of the bytes the pin names. Size and
+        mtime are what a replacement can present; its inode and change time are what it cannot."""
+        d, m = self.install()
+        seen = self.record(d)
+        (d / self.NAME).write_bytes(b"z" * len(self.BYTES))
+        os.utime(d / self.NAME, ns=(os.stat(d / self.NAME).st_atime_ns, seen["mtime_ns"]))
+        heard: list = []
+        bad = self.check(d, m, heard)
+        self.assertEqual(sum(1 for line in heard if "checking" in line), 1)         # (read, once, because it had to be)
+        self.assertEqual(len(bad), 1)
+        self.assertIn(self.NAME, bad[0])
+        self.assertIn("is pinned", bad[0])
+
+    def test_written_over_in_place_at_the_same_length_is_read_again(self):
+        """Same name, same inode, same length, its modification time pushed back to what the record holds: an edit, or
+        damage, written into the file leaves its change time behind and nothing in user space can put that back."""
+        d, m = self.install()
+        seen = self.record(d)
+        with open(d / self.NAME, "r+b") as f:
+            f.write(b"y" * len(self.BYTES))
+        os.utime(d / self.NAME, ns=(os.stat(d / self.NAME).st_atime_ns, seen["mtime_ns"]))
+        self.assertNotEqual((d / self.NAME).stat().st_ctime_ns, seen["ctime_ns"],
+                            "this filesystem does not record a change time finely enough to tell an edit from no edit")
+        heard: list = []
+        self.assertEqual(len(self.check(d, m, heard)), 1)
+        self.assertTrue(any("checking" in line for line in heard), "believed the record without reading")
+
+    def test_a_pin_that_changed_is_read_again(self):
+        """The publisher cut the file again and the manifest asks for other bytes: what was believed about these bytes
+        answers nothing about a different question, so they are read and measured against the new pin."""
+        d, m = self.install()
+        m = dict(m, sha256={self.NAME: "0" * 64})
+        heard: list = []
+        bad = self.check(d, m, heard)
+        self.assertTrue(any("checking" in line for line in heard), "believed the record against a pin nobody asked")
+        self.assertEqual(len(bad), 1)
+        self.assertIn("000000000000…", bad[0])
+
+    def test_no_field_of_the_identity_is_decorative(self):
+        """One case per field a record is read on, presented the way a restored backup or a re-linked file presents it:
+        the file answering to something other than what the record says about it. Each must cost a read - and a record
+        written back true - rather than a pass. inode and device are in the list because they were earned that way, not
+        because a test can move them by writing the file: DeepSeek's 1017 and 1214 n-gram tables are two files of one
+        name and one size to the byte, and one folder's table arrived in the other's as a link."""
+        fields = {"size": "st_size", "mtime_ns": "st_mtime_ns", "ctime_ns": "st_ctime_ns",
+                  "inode": "st_ino", "device": "st_dev"}
+        for field, stat_field in fields.items():
+            d, m = self.install()
+            book = json.loads((d / maya.VERIFIED).read_text(encoding="utf-8"))
+            book[self.NAME][field] += 1
+            (d / maya.VERIFIED).write_text(json.dumps(book), encoding="utf-8")
+            heard: list = []
+            self.assertEqual(self.check(d, m, heard), [], field)      # (the bytes are right; the read says so)
+            self.assertTrue(any("checking" in line for line in heard), f"{field}: believed without reading")
+            self.assertEqual(self.record(d)[field], getattr((d / self.NAME).stat(), stat_field), field)
+
+    def test_a_record_of_older_bytes_is_not_inherited_by_a_new_file(self):
+        """The shape of the false pass these fields were written for: another file's record, complete in every field it
+        names, landing on a folder that now holds a file of the same name and the same length - DeepSeek's other table,
+        hard-linked in. Nothing about it may be believed, and the bytes here are the wrong ones."""
+        d, m = self.install()
+        (d / self.NAME).write_bytes(b"another model's file, same length, wrong bytes!!!")
+        os.utime(d / self.NAME, ns=(os.stat(d / self.NAME).st_atime_ns, self.record(d)["mtime_ns"]))
+        heard: list = []
+        self.assertEqual(len(self.check(d, m, heard)), 1)
+
+
+class TheAmdContextCeiling(unittest.TestCase):
+    """The 1214 pack on AMD is offered no more context than its VRAM reserve was measured at, and a context that is
+    asked for stays the user's, with a warning that says what it costs. The 32 GiB card and 124 GB of RAM this route
+    was validated on (rig-01); at 32768 its layer card sits 36-62 MiB under the reserve a stock install asks for with
+    no warning printed, and the 590-629 MiB free where 1024 was asked is the published 65536 run
+    (docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §12, DEEPSEEK_1214_EXL3_VALIDATION.md §12)."""
+
+    VRAM, RAM = 32.0, 124.0
+
+    def test_only_the_1214_pack_on_amd_has_a_ceiling(self):
+        self.assertEqual(maya.ds4_context_ceiling("hip", "1214-maya-xs"), maya.DS4_HIP_SAFE_CONTEXT["1214-maya-xs"])
+        for quant in ("exl3-2.9", "maya-xs", "maya-s", "gguf-iq3_s"):
+            self.assertIsNone(maya.ds4_context_ceiling("hip", quant), quant)
+        for backend in ("cuda", "metal", "intel", None):
+            self.assertIsNone(maya.ds4_context_ceiling(backend, "1214-maya-xs"), backend)
+
+    def test_the_recommendation_is_held_and_nothing_else_is(self):
+        """What the memory's own arithmetic wants here is 262144; on AMD the setup takes 32768 because that is the
+        longest the reserve was measured at, and every other backend, and this pack's EXL3 route, keep the number the
+        memory says."""
+        need = maya.ds4_memory_gb("1214-maya-xs")
+        self.assertEqual(maya.ds4_recommended_context(self.VRAM, self.RAM, need, 1, 1), 262144)
+        self.assertEqual(maya.ds4_setup_context(self.VRAM, self.RAM, need, 1, 1, "hip", "1214-maya-xs"), 32768)
+        self.assertEqual(maya.ds4_setup_context(self.VRAM, self.RAM, need, 1, 1, "cuda", "1214-maya-xs"), 262144)
+        self.assertEqual(maya.ds4_setup_context(self.VRAM, self.RAM, maya.ds4_memory_gb("exl3-2.9"), 1, 1,
+                                                "hip", "exl3-2.9"), 65536)
+
+    def setUp(self):
+        self.models = Path(tempfile.mkdtemp()).resolve()
+        self.shard = self.models / "DeepSeek-V4.1-Flash-1214-Maya-GGUF" / "Maya-XS" / "shard.gguf"
+        self.shard.parent.mkdir(parents=True)
+        self.shard.write_bytes(b"g")
+
+    def context_the_setup_writes(self, pc: dict | None = None, **over) -> tuple[int, list, list]:
+        """set_up_ds4 on the PC `pc` (default: the AMD card this route was measured on), with everything after the
+        context decision standing in, and the context the config is handed plus what the setup said on the way.
+        `choose` stands in for the menu's --yes answer (the longest offered), which is what a scripted install gets."""
+        ctx, warns, oks = [], [], []
+        pc = pc or {"backend": "hip", "gpus": [{"index": 0, "vram_gb": self.VRAM}]}
+        with patch.object(maya, "check_pc", return_value=pc), \
+                patch.object(maya, "mem_gb", return_value=(self.RAM, self.RAM)), \
+                patch.object(maya, "choose", lambda title, intro, opts, default, yes, *x: default), \
+                patch.object(maya, "preflight_download", return_value=True), \
+                patch.object(maya, "tools_step", return_value=None), \
+                patch.object(maya, "build_step", return_value={}), \
+                patch.object(maya, "ds4_earlier", return_value=None), \
+                patch.object(maya, "ds4_upgrade_from", return_value=None), \
+                patch.object(maya, "ds4_shared_tables", return_value=None), \
+                patch.object(maya, "ds4_model_step", return_value=[self.shard]), \
+                patch.object(maya, "ds4_drafter_step", return_value=False), \
+                patch.object(maya, "ds4_vision_step", return_value=False), \
+                patch.object(maya, "ds4_pack_step", return_value=self.shard.parent / "maya-ds4"), \
+                patch.object(maya, "write_config_ds4",
+                             lambda *x, **k: ctx.append(x[4]) or self.models / "maya-ds4.json"), \
+                patch.object(maya, "warn", lambda msg, hint=None: warns.append(msg)), \
+                patch.object(maya, "ok", lambda *x: oks.append(" ".join(map(str, x)))), \
+                patch.object(maya.CDS, "has_drafter", return_value=False):
+            maya.set_up_ds4(args(ds4_quant="1214-maya-xs", backend="hip", models_dir=str(self.models), no_vision=True,
+                                 yes=True, **over), {})
+        return (ctx[0] if ctx else None), warns, oks
+
+    def test_a_setup_with_no_saying_takes_the_measured_context(self):
+        """--yes on the card whose reserve was measured: 32768, and the line the user reads says why that number and
+        not the memory's 262144."""
+        ctx, _, oks = self.context_the_setup_writes()
+        self.assertEqual(ctx, 32768)
+        self.assertTrue(any(o == "context: 32768 tokens (the longest this pack holds its VRAM reserve for on these AMD"
+                            " cards)" for o in oks), oks)
+
+    def test_a_context_asked_for_is_kept_and_named_as_costing_the_reserve(self):
+        """The cap is on the recommendation, never on an instruction: --context 65536 goes into the config as 65536,
+        and the setup says so - what has been measured, what the reserve costs at the shorter context, and that the
+        longer one is the user's call."""
+        ctx, warns, oks = self.context_the_setup_writes(context=65536)
+        self.assertEqual(ctx, 65536)
+        said = " ".join(warns)
+        self.assertIn(maya.context_label(65536), said)
+        self.assertIn(maya.context_label(32768), said)
+        self.assertIn("reserve", said)
+        self.assertIn("Your context, your call", said)
+        self.assertFalse(any("the longest this pack holds" in o for o in oks))     # (not offered as the measured choice)
+
+    def test_the_other_backends_ask_for_no_warning_of_a_reserve(self):
+        """The same install on CUDA, same card memory, same request: 65536 as asked, and nothing said about a VRAM
+        reserve, because nothing was measured there to cap it - the ceiling is a measurement of one pack on one
+        backend, not a general nervousness about long contexts."""
+        ctx, warns, oks = self.context_the_setup_writes(
+            {"backend": "cuda", "gpus": [{"index": 0, "vram_gb": self.VRAM}]}, context=65536)
+        self.assertEqual(ctx, 65536)                                    # (kept, as everywhere: it was asked for)
+        self.assertEqual([w for w in warns if "reserve" in w.lower()], [], warns)
+
+
 class Gguf(unittest.TestCase):
     def test_q4_is_chosen_by_hand_not_listed(self):
         """v1.1.34: unsloth's UD-Q4_K_XL is not in the setup's list (maya.DS4_BY_HAND); --ds4-quant gguf-q4 takes it as
@@ -817,12 +1009,18 @@ class Gguf(unittest.TestCase):
         other.mkdir()
         (d / "b.gguf").symlink_to(other / "b.gguf")
         shards = [d / "a.gguf", d / "b.gguf"]
+        #  the disks are named by canonical path, both here and in the two lookups below. linked_downloads follows a
+        # shard's link with os.path.realpath - that is the whole of what it does - so the folder it reports is the
+        # canonical one, and on macOS mkdtemp hands out folders under /var, a link to /private/var: two spellings of one
+        # folder, which read as two disks. Asked either way, the question is the same - which disk a linked shard is
+        # charged to - and on Linux, where the spellings already agree, nothing here changes.
+        d, other = d.resolve(), other.resolve()
         disks = {str(d): 1, str(other): 2}
         free = {1: 15e9, 2: 100e9}
 
         def usage(p):
-            return SimpleNamespace(free=free[disks[str(maya.existing(Path(p)))]])
-        with patch.object(maya, "disk_of", lambda p: disks[str(Path(p))]), \
+            return SimpleNamespace(free=free[disks[str(maya.existing(Path(p)).resolve())]])
+        with patch.object(maya, "disk_of", lambda p: disks[str(Path(p).resolve())]), \
                 patch.object(maya.shutil, "disk_usage", usage), patch.object(maya, "say", lambda *a: None), \
                 patch.object(maya, "hf_token", return_value="t"), patch.object(maya, "ask", return_value="n"), \
                 patch.object(maya, "rotational", return_value=False):
@@ -1451,7 +1649,14 @@ class Vision(unittest.TestCase):
         self.assertLess(spans[-1][1] - spans[0][0], 1 << 20)
 
     def setUp(self):
-        self.models = Path(tempfile.mkdtemp())
+        #  --models-dir reached through a link, on purpose: a setup that canonicalizes one of the paths it is handed
+        # and not the next cannot be seen at all when there is only one spelling to choose between. macOS hands out
+        # temp folders under /var, which is a link to /private/var, and any user's models folder may be a link
+        # (~/models -> /Volumes/NVMe/models). One of these tests fails on any system if that consistency goes.
+        real = Path(tempfile.mkdtemp()) / "models-real"
+        real.mkdir()
+        self.models = real.parent / "models"
+        self.models.symlink_to(real.name)
         self.d = self.models / "DeepSeek-V4.1-Flash-1017-GGUF" / "UD-Q8_K_XL"
         self.d.mkdir(parents=True)
         self.v = maya.ds4_vision_dir(self.d)
@@ -1489,10 +1694,16 @@ class Vision(unittest.TestCase):
                 patch.object(maya, "write_config_ds4", return_value=self.models / "maya-ds4.json"), \
                 patch.object(maya.CDS, "has_drafter", return_value=False):
             maya.set_up_ds4(args(ds4_quant="maya-s", models_dir=str(self.models)), previous)
-        self.assertEqual(vision.call_args.kwargs.get("v"), self.models / "vision")
+        #  inside the models folder, and the same folder the pack is in: the paths the setup returns are canonical,
+        # these expectations came in through a link, and comparing the two spellings is not the question - the question
+        # is whether the tower landed where the other quants will look for it. d.parent (which is what it was before
+        # maya.py:10976 was made canonical) is outside it, and fails here on any system.
+        inside = self.models.resolve()
+        v = Path(vision.call_args.kwargs.get("v"))
+        self.assertEqual(v.resolve(), inside / "vision")
         self.assertEqual(len(packs.call_args_list), 2)
         for call in packs.call_args_list:
-            self.assertEqual(call.kwargs.get("vision_dir"), self.models / "vision")
+            self.assertEqual(Path(call.kwargs.get("vision_dir")).resolve(), inside / "vision")
 
     def test_explicit_vision_dir_is_passed_to_gguf_pack(self):
         pack = self.d / "maya-ds4"
@@ -1606,7 +1817,11 @@ class MayaQuants(unittest.TestCase):
     unsloth's MXFP8 shard of them in <...-GGUF>/Engram, kept while it is whole (a setup before v1.1.17 put it there)."""
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        #  canonical, because the setup canonicalizes the folders it is given (--model-dir and --models-dir are both
+        # resolved, and a pack read back from a config is too): on macOS mkdtemp answers under /var, which is a link to
+        # /private/var, so an expectation spelled as mkdtemp wrote it differs in spelling - not in meaning - from what
+        # the code returns. Resolving here asks the same question on every system, and on Linux both spellings agree.
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.quiet = [patch.object(maya, n, lambda *a, **k: None) for n in ("say", "ok", "warn", "step")]
         for q in self.quiet:
             q.start()
