@@ -113,10 +113,11 @@ Start-to-start parity therefore requires the placement itself to be identical. T
 placement-invariance note in `src/ds4/ds4_gguf.cu:459-467` (measured on Maya-S, Strix Halo) for this
 model/quant/box combination. What it does say about the other start-to-start splits is only that placement
 moves output on this box - which is the mechanism Phase 1 measured on the 1017 EXL3 pack, where every
-divergent pair sat on a named layer-split difference (2.25 bpw, context 262144, three prompts sent as raw
-token ids), and it is not GLM H4. What stays open in each is the residue: Phase 1's one prompt at token 3,
-and this checkpoint's EXL3 form, whose divergence has no placement difference under it at all. The four
-observations, and which evidence belongs to which, are lined up in
+divergent pair sat on a named placement difference: layers, resident experts and RAM budget all moved between
+its starts (2.25 bpw, context 262144, three prompts sent as raw token ids). It is not GLM H4. What stays open
+in each is the residue: Phase 1's starts 2 and 3, which share their layer split and budget and differ in
+resident experts, and this checkpoint's EXL3 form, whose divergence has no placement difference under it at
+all. The four observations, and which evidence belongs to which, are lined up in
 `DEEPSEEK_1214_EXL3_VALIDATION.md` §15.1.
 
 ## 6. Memory, and why context stays at 65536

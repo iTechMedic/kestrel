@@ -712,7 +712,7 @@ contexts, asked with three different instruments:
 | observation | pack, quant, drafter | context | instrument | did the placement move between the starts? | what is unsettled |
 |---|---|---|---|---|---|
 | GLM golden / `--bench --compare` (`NUMERICAL_PARITY.md`, filed as H4) | GLM Maya-S24 GGUF | 32768 | the repository's ten golden requests | **yes**: `vram_slots` 10 753-10 795, CUDA0 free at load 3 110-3 394 MiB | nothing.  Every mismatch sits on a budget difference and the one pairing with equal `vram_slots` was token-identical; the code is GLM's, not DS4's |
-| Phase 1 | **turboderp's 1017 EXL3 at 2.25 bpw**, DSpark drafter with its experts at 2 bits | **262144** | three prompts (`facts`, `write`, `reason`) sent as raw token ids, **no chat template**, 64 tokens | **yes**, and named: CUDA1 owned layers 9-39 in start 1 and 7-39 in starts 2 and 3, residency 8015/9085/9201, budget 108.7 vs 120.1 GB | why starts 2 and 3 split at token 3 of one prompt on the same layer split at different residency.  The learned files were ruled out by handing start 3 start 1's exact bytes back |
+| Phase 1 | **turboderp's 1017 EXL3 at 2.25 bpw** (the quant `KESTREL_LINUX_AMD.md` §1 names; the rig's copy is `~/models/DeepSeek-V4.1-Flash-1017-EXL3-2.25bpw`), DSpark drafter with its experts at 2 bits | **262144** | three prompts (`facts` 8 ids, `write` 7, `reason` 10) sent through `GEN` as raw token ids with answers capped at 64 tokens - **no chat template anywhere in `smoke.py`** - and the three starts' answers compared as digests | **yes**, and named: CUDA1 owned layers 9-39 in start 1 and 7-39 in starts 2 and 3, its experts 8 015 / 9 085 / 9 201, RAM budget 108.7 GB in start 1 against 120.1 in the other two | which placement variable separates starts 2 and 3: the same CUDA1 layers, the same 120.1 GB budget, 9 085 experts against 9 201 - and of the three answers only `write` splits, at character 82, while `facts` (start 1 from the other two, at character 74) and `reason` agree.  Nor were the learned files ruled out there: `MAYA_DS4_LATE_FILE` appears nowhere in that record, and `evidence-after-run2/` is a snapshot of the pack's own `vram-late.txt`/`expert-profile.bin` taken after start 2, not one start's bytes handed to another |
 | Phase 2, `DEEPSEEK_1214_65K_VALIDATION.md` §5 | 1214 Maya-XS GGUF (IQ1_S experts) | 65536 | seven templated prompts, two placements | moved on purpose: `--vram-experts` 1.0 vs 0.7, 923 experts | nothing.  Each placement reproduces itself byte for byte and the flag moves 4 of 7 answers |
 | this document, §9 and §14 | **LibertAIDAI's 1214 EXL3 at 2.9 bpw**, DSpark drafter with its experts at 4 bits | 65536 (§9), 32768 (§14) | seven templated prompts, then the frozen forty items, three starts per arm | **no**: plan lines identical, 1116 experts in CUDA0 in all three, `pack_modified false` in all six corpus summaries | the cause.  Nothing measured separates the starts |
 
@@ -724,15 +724,19 @@ all.  Consequences for how the line describes them:
   excuse anything about it: another maker's quant at another bitrate, a drafter quantised 2 bits against 4, four times
   the context, and three prompts read as token ids without the chat template this route answers through;
 * Phase 1's note is not "still a hypothesis", which is how `DEEPSEEK_1214_65K_VALIDATION.md` §5 called it: the
-  dependence it measured is real and its mechanism is the one Phase 2 produced on command with one flag.  What is
-  hypothesis there is the remainder, one prompt's token 3;
+  dependence it measured is real, every divergent pair of it has a placement difference beside it, and its mechanism
+  is the one Phase 2 produced on command with one flag.  What is unsettled there is which placement variable
+  separates its starts 2 and 3, and whether the learned keep-aside - which that record never pinned - has a part in
+  it.  That is a narrower open question than this route's, where nothing measured separates anything;
 * the bar on release wording is unchanged and stays wide - two EXL3 packs, from two makers, diverged start to start -
   but a reader checking it needs the right evidence for the right route: §9 and §14 for the 1214, Phase 1's record for
   the 1017.
 
-Phase 1's figures are re-read from its own record (`~/ds4-smoke-f8cbd3e0/`: three start directories, `ids.json`, the
-copied pack) and from the pack its config named, `~/models/DeepSeek-V4.1-Flash-1017-EXL3-2.25bpw/maya-ds4`.  Phase 8C
-re-read them; it did not re-measure them, and Phase 1's raw answer texts are not committed evidence.
+Phase 1's figures were re-read on the rig from its own record - `~/ds4-smoke-f8cbd3e0/`: `run1` to `run3` with their
+`engine.log` and `result.json`, `ids.json`, `smoke.py`, `pack/sources.json` and `evidence-after-run2/` - and the pack
+it ran is named in that record as `~/models/DeepSeek-V4.1-Flash-1017-EXL3-2.25bpw`.  Phase 8C read those files; it
+started no engine, measured nothing new, and re-derives the divergence offsets from the `result.json` answers the
+record already holds, which are not committed evidence and stay on the rig.
 
 ### 15.2  Which reserve barred 65536, and what has been read at which ask
 
