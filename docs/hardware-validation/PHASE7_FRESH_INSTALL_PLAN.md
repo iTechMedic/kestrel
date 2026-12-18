@@ -650,8 +650,10 @@ In the order §14 asked:
 * **The limits of this reading.** Six items per start, not forty - `--limit 6`, which the runner's own help calls "a
   smoke, not evidence", and this section treats it that way. These floors are therefore *not* the same measurement as
   §12's 590-629 MiB - that is where a run through all forty items at 1024 asked lands - and the two must not be quoted
-  against one another. §18 is that forty-item measurement, run afterwards on the next candidate. Ready times (48-93 s)
-  spread with page-cache warmth, not with the reserve. `peaks.gpureclaim_gib` is a counter, not this start's
+  against one another. §18 is that forty-item measurement, run afterwards on the next candidate. Ready times
+  (48-93 s) spread by more than the reserve explains - each reserve appears among both the quick and the slow
+  starts - and page-cache warmth is the suggested cause of that spread, not a measured one.
+  `peaks.gpureclaim_gib` is a counter, not this start's
   allocation, and is not compared across phases.
 * **The decision left here, with the number known.** 3072 stays the AMD default: it is what the safety story of §6 and
   §12 assumes, and its cost is now measured at 2 %. AMD's default could go to 1024 and recover that 2 % - it was
@@ -856,18 +858,24 @@ The three per-run caches (`lane-times.txt`, `lt-picks.txt`, `vram-late.txt`) dif
   wanted 51575` - tracks placement: it failed in all three starts made at 3072 across the two phases and passed in
   both made at 1024. Two starts against two, one item, a numeric-reproduction item whose margin is ten parts in fifty
   thousand: that is enough to stop claiming the bigger reserve is the safer route on accuracy, and not enough to
-  prefer 1024 on it. What is measured is that *which* item is lost depends on where the experts sit.
+  prefer 1024 on it. What is measured is that *which* item is lost went with where the experts sat. That placement
+  changes the numerics rather than riding along with them is a hypothesis, not a finding: these four starts never
+  moved the experts on purpose and re-ran the corpus against them, which is what testing it would take.
 * **The prefill numbers are not comparable, and that is worth reading before the table is.** 141.0 and 151.4 tok/s in
-  the first two starts, 30.6 and 29.9 in the last two, with wall time doubling (176-185 s against 371-376 s). The pack
-  was warm for a and b - the setup had just read the shards through its own calibration - and its pages were gone by c
-  and d, so prefill then waited on expert reads while decode, which waits on them either way, stayed at 85-88 tok/s in
-  all four. This is also why the first and second halves of the ABBA spent different amounts of VRAM after the plan.
-  Ready times spread the same way (48-51 s against 63 s), which is §16's page-cache note again, not a reserve effect.
-  A rerun that wanted prefill comparable would warm the cache before each start.
+  the first two starts, 30.6 and 29.9 in the last two, with wall time doubling (176-185 s against 371-376 s). What was
+  measured is the split: it falls between the halves of the ABBA, not across the reserve, since each reserve appears
+  once on either side of it; decode held 85-88 tok/s in all four; and the setup's own calibration had read the pack's
+  shards immediately before a and b. What was *not* measured is the mechanism - no start sampled its page cache - and
+  the reading offered here is an inference: a and b took their experts from cache and c and d from the SSD, so prefill
+  waited on those reads while decode, which waits on them either way, did not move. The ready times (48-51 s against
+  63 s) carry the same inference, and §16's note is the same note. What the four starts do settle is that the reserve
+  is not what splits them. A rerun that wanted prefill comparable would warm the cache before each start, and sample it.
 * **Nothing else moved.** 40 asked and 40 answered in every start; one `length` finish per start (`rsn-01`'s own
   budget) and 39 `stop`; the seven functional prompts 7/7 ok in all four starts (`smoke.jsonl`, the same sidecar
-  digest `c589f86127a2…`), including the one prompt that answers with a tool call and the picture described from the
-  arm's own folder; `pack_modified` false and "pack untouched (13 files)" in all four; no `GPUReclaim` fallback line
+  digest `c589f86127a2…`) - `tools` answering with `tool_calls: 1` and finish reason `tool_calls`, `toolret` answering
+  from the tool result handed back to it (`The weather in Berlin is currently 21°C and clear`), `vision` describing a
+  picture read from the arm's own `image_lookup` path -; `pack_modified` false and "pack untouched (13 files)" in all
+  four; no `GPUReclaim` fallback line
   in any engine log; no allocation failure and no OOM kill; `MemAvailable` never below 14.56 GiB, its lowest sample of
   the whole campaign 14.58 GiB over 277 samples.
 * **The candidate's installer and server, exercised the same day** (`08-cpu-suites.txt`, `09-models-page.txt`,

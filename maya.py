@@ -837,7 +837,8 @@ DS4_KV_BYTES = 1126                                 # a position's caches on eac
 # docs/hardware-validation/PHASE7_FRESH_INSTALL_PLAN.md §16 and §18). It is a sizing target, not a floor a run stays
 # above: asking more moves experts onto the APU helper - 302 of them, 2.15 GB of them, for 273 and 1.94 GB over the
 # shorter run - and costs 2.2% of decode speed; what a run then allocates into what the plan left is 307 MiB on a
-# warm start and 500-520 MiB once the page cache has gone, which is the quantity src/core/vram_late.hpp measures and
+# warm start and 500-520 MiB on the later start of each measured pair - §18 attributes that gap to the pack's page
+# cache from timings, not from a cache state it sampled.  It is the quantity src/core/vram_late.hpp measures and
 # re-measures per pack and configuration (384 MiB with no drafter, 224-448 with one, on this card).  A longer
 # context puts more experts on that card. Its caches are not the limit -
 # 0.55 GB at 256K - so ds4_recommended_context cannot see it: there the setup stops its recommendation here. Other
