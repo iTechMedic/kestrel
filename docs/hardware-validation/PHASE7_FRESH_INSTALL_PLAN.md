@@ -909,10 +909,14 @@ The three per-run caches (`lane-times.txt`, `lt-picks.txt`, `vram-late.txt`) dif
   curl needs the per-start api key and a port the server actually bound - which is why the page check became its own
   exercise after the four timed starts.
 
-Evidence: `~/phase7e/evidence/20261218T162140ZZ-7e2/` - `00-header.txt` (the two configs, one line apart),
-`01-outside-samples.txt` (277 samples), `02-engine-lines.txt` (the four starts' reserve, expert, helper and late lines
-as printed), `03-comparison.json`, `04-scores.json` (per-item verdicts), `05-speeds.json`, `06-drafting.json`,
-`07-floors.json`, `08-cpu-suites.txt` with `08-sentinel-{real,link}.txt`, `09-models-page.txt`,
-`09b-models-page-keyed.txt` with `09b-api-models.json`, `10-catalog-rows.txt` with `10-catalog.json`,
-`log-{a,b,c,d}.txt` and the four start directories. Raw evidence stays private; the digests and readings it supports
-are in this section.
+Evidence: `~/phase7e/evidence/20261218T162140ZZ-7e2/` - `00-header.txt` (the two configs, one line apart) with
+`20-config-3072.json` and `21-config-1024.json` beside it, `01-outside-samples.txt` (277 samples),
+`02-engine-lines.txt` (the four starts' reserve, expert, helper and late lines as printed), `03-comparison.json`,
+`04-scores.json` (per-item verdicts), `05-speeds.json`, `06-drafting.json`, `07-floors.json`,
+`06-pack-and-build-identity.txt`, `08-cpu-suites.txt` with `08-sentinel-{real,link}.txt`,
+`09-models-page.txt`, `09b-models-page-keyed.txt` with `09b-api-models.json`, `10-catalog-rows.txt` with
+`10-catalog.json` and the three `*-server.log` files of those page checks, `log-{a,b,c,d}.txt` and the four start
+directories with their `answers.jsonl`, `smoke.jsonl`, `engine.log` and `vram-late.txt`. `04-models-page.html` and
+`05-v1-models.json` are the first page probe's two artefacts, kept because they are what showed the routes sit behind
+the api key; their numbers collide with `04-scores.json` and `05-speeds.json` by sequence only. Raw evidence stays
+private; the digests and the readings it supports are in this section.
