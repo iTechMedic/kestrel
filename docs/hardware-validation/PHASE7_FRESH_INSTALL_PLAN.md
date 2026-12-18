@@ -50,9 +50,9 @@ Timings that are measured on this rig (they set 7B's budget); the rest is infere
 | engine `READY` per start | 48.3–63.2 s (`DEEPSEEK_1214_65K_VALIDATION.md` §4) |
 | one scored start (40 items, 32768, thinking off) | 168.6–174.5 s of answers; six starts in 22 min 47 s (`DEEPSEEK_1214_EXL3_VALIDATION.md:470`) |
 | pack build from 264 GiB of GGUF | ~1 min (setup step 6) |
-| HIP build of `maya-ds4` for two archs | not measured at this commit — budget 30–60 min (inference) |
+| HIP build of `maya-ds4` for two archs | still not measured at this commit: 7B's setup step reported `HIP engine already compiled` (`03-setup.log:21`), the build having been made earlier in the same arm |
 | first-start DSpark speed calibration (second load) | 5–30 min (inference: `maya.py:11237-11238`, `8730-8736`) |
-| 264 GiB download | hours; throughput unknown, 7B-2 measures it |
+| 264 GiB download | 72–96 min of transfer at the 77–105 MB/s 7B-2 measured off this rig (§12); the setup's own progress line agrees |
 
 ## 3. 7A findings, ranked
 
@@ -102,7 +102,9 @@ written at `maya.py:11250-11253`); every validated 1214 run used 1024. Measured 
 engine must keep ~2.4 GiB more aside, so it lands in a placement no run of ours describes — and on this pack
 placement decides greedy output, exactly and reproducibly (§5, `--vram-experts 1.0` → `0.7` moves four of
 seven answers). A fresh install's answers therefore will **not** match the published digests even on the same
-route; nothing in the docs says so.
+route; nothing in the docs says so. **Measured since (§12): with the installer's own 3072 MiB the layer card is
+left 36–62 MiB short of the reserve on every start, the fresh route scores 39/40 where the published run scored
+37/40, and its answers agree with the published ones on 13 of the 40 items.**
 
 **Limitation — the first thing that stops a clean box is a header package, and the check does not look for it.**
 `MAYA_HAS_WMMA=1` is turned on by any target arch in `gfx1100…gfx1201` — ours included
@@ -164,9 +166,14 @@ engine binary is not digest-pinned — its identity is a source stamp, `build-hi
 `refresh_engine` (`maya.py:4894-4935`). A new user reproduces the *behaviour*, never the *bytes*; that is the
 same non-reproducible-build limitation already recorded, seen from the install side.
 
-**Re-checked and holding.** The 1017↔1214 n-gram table confusion is fixed in the published tree:
-`ds4_link_engram` hard-links only after a sha256 match against the manifest pin (`maya.py:10965-11007`) and
-`ds4_verify_pinned` re-hashes files already on disk (`maya.py:11010-11047`). The D1 peer-mailbox fix is in
+**Re-checked and holding, with one exception that turned out to be a defect.** The 1017↔1214 n-gram table
+confusion is fixed in the published tree: `ds4_link_engram` hard-links only after a sha256 match against the
+manifest pin (`maya.py:10965-11007`). It did *not* hold that pinned files already on disk are re-hashed on the
+route this audit recommends: `ds4_model_step` returns for `format == "ds4-gguf"` (`maya.py:11069-11078`) *above*
+`ds4_verify_pinned`, so the check runs for the EXL3 formats only — the fresh install's own log carries no
+`checking … sha256` line for 278.1 GB of GGUF (§12). Bytes arriving over the network are checked
+(`maya.py:5682`); bytes already on disk were not, so a set of shards copied in with their sizes kept, or
+bit-rotted in place, built a pack and served. Fixed in `4ec2fc6c`. The D1 peer-mailbox fix is in
 (`include/maya/kernels/glm_hip_mailbox.hpp:13`). ROCm 10.1 passes the version gate. No HF token for this route.
 `--tp 1` and the helper layout are forced correctly for GGUF on discrete+APU (`maya.py:11186-11200`,
 `1383-1389`). All advertised flags exist in the parser; unknown engine flags abort with exit 2.
@@ -191,7 +198,8 @@ commit, from its own files, build, verify, pack, configure and serve on these ca
 In the same fresh tree, delete the vision tower, the drafter and shard 3 (21.36 GB), then let the setup's own
 downloader re-fetch them from `huggingface.co` and check them; kill it once mid-shard and resume, to prove the
 range-resume path on a >20 GB file, and record throughput. This is the only way to exercise the pin/verify/resume
-code without 280 GiB of free space.
+code without 280 GiB of free space. As run it took two attempts: the first watcher waited on a fetcher pattern this
+rig's `pgrep -f` never matches and let the shard finish uninterrupted; §12 records the rerun and what it measured.
 
 **7B-3 — genuine fresh download, whole (needs a storage decision, ~280 GiB).**
 Steps identical, minus the hard-link step: one `./kestrel.sh --setup` run that fetches all 264 GiB. It cannot run
@@ -235,10 +243,10 @@ tell us except the end-to-end single-command path and 264 GiB of continuous down
 ## 7. Rollback
 
 Nothing to roll back on the workstation. On the rig: stop the server and engine (`Ctrl-C`, or the dashboard),
-`rm -rf ~/phase7b` (it holds only links, the fresh pack, the fresh build and evidence — deleting it cannot
-touch `~/models`, verify with the step-9 digest list before removal), production config and packs never
-referenced. If a start is mid-flight when a stop condition hits, stop the engine first, then keep the partial
-evidence directory rather than deleting it.
+`rm -rf ~/phase7b` (it holds hard links into `~/models`, the files the downloader actually fetched, the fresh pack
+and the fresh build — deleting a link frees nothing while `~/models` keeps its own, and cannot touch it; audit the
+inodes and nlinks first, as §12's cleanup did, and keep the evidence directory). If a start is mid-flight when a
+stop condition hits, stop the engine first, then keep the partial evidence directory rather than deleting it.
 
 ## 8. Evidence
 
@@ -283,6 +291,228 @@ interval's lower edge) rather than 37/40; any change detected under `~/models`, 
 
 CPU regressions after this: `tools.test_maya_quants` 29 OK (1 skipped), `tools.test_maya_parallel` 12 OK,
 `tools.test_r9700_strix_regressions` 16 OK, `tools/hardware-validation/test-ds4-scored.py` OK,
-`test-khv-scored.py` 0 checks failed, `test-khv-scored-regress.py` OK. Unchanged from the baseline at `208a0859`,
-where they fail the same way on macOS for want of a ROCm install: `tools.test_setup_ds4` 3 failures,
-`tools.test_maya_hip` 7 failures.
+`test-khv-scored.py` 0 checks failed, `test-khv-scored-regress.py` OK. Two suites failed on macOS at this point and
+were left as "unchanged from the baseline": `tools.test_maya_hip`'s 7 failures are that, genuinely - they want a ROCm
+install. `tools.test_setup_ds4`'s 3 were not, and calling them a baseline hid one real defect; §13.
+
+## 12. 7B as run (2026-12-18): what it established, and what it did not
+
+Evidence: `rig-01:~/phase7b/evidence/20261218T022716Z/` (install, two starts, functional and scored runs,
+protected-state audit) and `…/20261218T035038Z-resume2/` (interrupted download and its resume), plus the first
+attempt `…/20261218T034314Z-resume/`, kept as the record of a defect in this audit's own tooling. The rig's clone
+ran at `47e8002f` with a clean working tree; every `NN-*` file name below is from those two directories.
+
+**A, it installs: passed.** The published setup built, packed, configured and served on both cards from a directory
+whose every path is inside `~/phase7b` (`04-config.txt`: its own `build-hip/maya-ds4`, `--max-context 32768`,
+`--reserve-mib 3072`, `--tp 1`), reaching `ready:` in 51.0 s and 48.0 s (`07-scored-report.log`'s start records;
+the functional step's own start line says 51 s), with pictures on and no CPU-lane fallback (`05-engine.log`,
+`05b-engine.log`).
+
+**One expectation in §5 row 3 was wrong, and it was the load-bearing one.** The published installer does no digest
+check at all on a GGUF set it finds already present: `03-setup.log` carries zero `checking … sha256` lines for
+278.1 GB, while the same step prints one per pinned file for an EXL3 quant. §3's "re-hashes files already on disk"
+line has been corrected, and `4ec2fc6c` moved the pass above the format branch. `pack_gguf.py` reads only headers
+(`source_size`, `source_header_sha256`) and the pack's own `sources.json` keeps name, size and mtime, so a pack built
+from damaged-but-right-sized shards would have indexed cleanly and served wrong weights.
+
+**B, it answers: open for a stock install, and the gap is narrower than it looks.** What 7B's functional step ran was
+the frozen 40-item text corpus over two starts - no function call, no tool-result turn, no picture through
+`/v1/chat/completions`, although the vision tower loaded and the endpoint answered `images on`
+(`05-engine.log:19`). But the seven kinds of `ds4-scored-smoke7.json` are not unmeasured on this route: every Phase 5
+start asked them after its own items, and `docs/hardware-validation/raw/ds4-1214-phase5/runs/*/smoke.jsonl` records
+7/7 on both arms, `tools` with `tool_calls: 1`, `vision` with its picture read from the pack's own `image_lookup`
+path, `toolret` and `multi` the tool-result and restatement turns. What is missing is those seven against *this*
+install - the build and config a first-time `--setup` writes - which is one start with `--smoke`, not a campaign:
+§14's 7D-1.
+
+**C, it is as good as published: passed.** Fresh GGUF route at 32768, thinking off, two starts:
+
+| arm | overall | coding | TTFT median | prefill tok/s | decode tok/s | draft accept | answers repeated across its own starts |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| fresh-47e8002f, GGUF Maya-XS (2 starts) | **39/40 = 97.5 %** [87.1, 99.6] | 14/14 | 0.750 s | 147.8 | 88.4 | 0.883 | 40/40 |
+| exl3-29, EXL3 2.9 bpw on the validated pack (1 start) | 37/40 = 92.5 % [80.1, 97.4] | 14/14 | 3.909 s | 30.5 | 34.2 | 0.794 | one start: no comparison |
+
+McNemar's exact p = 0.500 (0 items passed only by EXL3, 2 only by the fresh route): the corpus does not separate the
+two arms, and this one leans the other way from the published figure — recorded, not used to move §14's verdict,
+whose interval covers both. Decode is 2.6× faster on the GGUF route, which is what the recommendation rests on. The
+fresh answers match the published Phase 5 run on 13 of 40 items, while the fresh arm's two starts matched each other
+on 40 of 40: a fresh install reproduces itself, not the published measurement. The EXL3 arm ran a single primary
+start, so its row in the report's repeat table (40/40) compares one answer set with itself and proves nothing.
+
+**D, the memory story: recorded for the installer's reserve only.** Free VRAM at the layer card, one line per start
+(`05b-engine-internal.log`, six starts): 3010, 3036, 3028, 3036, 3036, 3036 MiB against `--reserve-mib 3072` — the
+reserve is 36–62 MiB short at 32768 with no `short of the … reserve` warning printed, on every start. The R9700
+reached 29.1 GiB of its 32 GiB mid-run (`05b-samples.txt`; its column is labelled `card1_vram_kb` and is sysfs
+bytes), the 8060S kept 170–181 MiB. Not recorded: `MemAvailable` (the sampler wrote `mem_kb=` with no value in both
+`05-mem-samples.txt` and `05b-samples.txt`) and any start with `--reserve-mib 1024` for comparison.
+
+**7B-2, the interrupted download: passed on the rerun.** The interrupt was accepted only on proof of an in-flight
+transfer — two consecutive growing samples past 2 GB — and the fetcher found by scanning `/proc/*/cmdline` for the
+exact `-o <path>`, since `pgrep -f "cu[-]rl…"` returns nothing on this rig for a process it should match (checked
+against a mimic: `pgrep -f` empty, the `/proc` scan finds it).
+
+| | |
+| --- | --- |
+| left partial | 2,280,931,328 B of 21,359,426,432 B (10.7 %) at 105 MB/s; fetcher killed mid-stream, no writer left behind |
+| the fetcher | `curl -sS -L --fail -C - … -o <shard> https://huggingface.co/peasantsmith/…/resolve/af3e71e812…/<shard>` |
+| resume, first sample and lowest size ever seen | 2,280,931,328 B: **never truncated, it continued from the bytes on disk** |
+| transferred by the resume | 19,078,495,104 B in 199 s (96 MB/s, build and pack included) |
+| first 64 MiB, before vs after | same digest: what was already down was not rewritten |
+| final size and digest | 21,359,426,432 B; sha256 equals the manifest pin *and* production's own copy of that shard |
+| the installer's own check | `checking DeepSeek-…-00003-of-00005.gguf's sha256 …` — fetched bytes are checked, and the accepted digest remembered |
+
+**Production untouched, before and after.** `21-production.diff`: "no difference: every production file kept its
+inode, size and mtime"; the validated pack's index digests are identical either side of the cleanup
+(`22-cleanup/production-pack-{before,after}.sha256`).
+
+**Cleanup, as recorded in `22-cleanup/`.** `hardlink-audit.txt` lists all 26 files the staging tree held and whether
+each shares an inode with `~/models`: four of the five shards were links (264 GiB apparent, 26.6 GiB of its own
+bytes across 22 files — the refetched shard 3, the drafter, the vision tower, the pack index and tokenizer). Before:
+160 GiB free on `/`, `~/phase7b` = 265 GiB. The clone with its build and venv (918 MB) and the staging tree, fresh
+pack included, were deleted; kept first: `MAYA-BUILD.json`, `CMakeCache.txt`, `build-engine.log`, the config the
+setup wrote, and the fresh pack's index. After: 186 GiB free, `~/phase7b` = 7.8 MB of evidence and drivers. Freed
+26.6 GiB + 918 MB — the own bytes and nothing else, exactly as the audit predicted; the production shards' inodes and
+mtimes are unchanged and their nlink went 2 → 1.
+
+**Still open after 7B, and where each stands now.** The gate gap is closed (§13). What is left is measurement on the
+rig, and it is gathered in §14: the seven functional expectations against a stock install, the reserve at the value a
+stock install asks for and at 1024 with telemetry that reports `MemAvailable`, the HIP build time at this commit, and
+7B-3 (one command fetching all 264 GiB, unrun, storage arithmetic in §2).
+
+## 13. Phase 7C: release hardening, no hardware (2026-12-18)
+
+CPU only, on the workstation: no rig, no download, no engine start, nothing pushed.
+
+**One folder, one spelling.** `ds4_dir` (maya.py:10968) resolves `--model-dir` and builds everything else under a
+resolved `--models-dir`, but the folder it reads back from a previous install's `--pack` was returned as written. Two
+spellings of one folder are two folders to `==`, and a model sitting directly in `--models-dir` - the layout a
+retained pack leaves - then read as a folder *inside* the models folder, so `ds4_vision_dir` (maya.py:10411) took
+`d.parent` and sent the vision tower to the models folder's own **parent**: outside the folder the pack shares it
+from, where the next quant looking for a tower finds nothing and downloads a second copy. `mm3_dir` (maya.py:11806)
+had the same asymmetry and is fixed with it. macOS hands out temp folders under `/var`, a link to `/private/var`, so
+this was reproducible on any macOS box without a rig - and any user whose models folder is a link
+(`~/models -> /Volumes/NVMe/models`) hits it on Linux too.
+`tools.test_setup_ds4.Vision.test_setup_keeps_flat_model_vision_inside_models_dir` is now the regression for it on
+*every* system: its `--models-dir` is reached through a symlink made by the test, and it asserts the tower landed
+inside the models folder rather than comparing two spellings. Confirmed to have teeth: with the `.resolve()` removed
+it fails on Linux-shaped paths as well as here.
+
+**What the three macOS `test_setup_ds4` failures were.** None was a missing-ROCm artefact, and none is skipped:
+
+| failure | cause | fix |
+| --- | --- | --- |
+| `Vision.test_setup_keeps_flat_model_vision_inside_models_dir` | the defect above - the code disagreed with itself about the folder | maya.py:10982, plus the test made OS-independent |
+| `MayaQuants.test_v1116_install_kept_by_the_setup` | the fixture spelled its temp folder as `mkdtemp` wrote it (`/var/…`) against a path the setup canonicalised (`/private/var/…`) | fixture canonicalised, assertions untouched |
+| `Gguf.test_free_space_per_disk` | `linked_downloads` follows a shard's link with `os.path.realpath` - that is its whole job - while the test's mock disk table was keyed by the raw temp path, so every lookup raised `KeyError` and was swallowed by the `except (OSError, KeyError)` in maya.py:5467, reporting "no other disks" | mock table and lookups keyed canonically, both assertions untouched |
+
+115 tests OK after this (`tools.test_setup_ds4`), `tools.test_maya_quants` 29 OK.
+
+**What the remembered digests may be believed for.** Phase 7 put 278 GB of shards behind `ds4_verify_pinned`, so §12
+went on to describe the memory as reading the files "once". That is what it costs, not what it guarantees, and the
+guarantee is the interesting half. A record in `.maya-verified.json` attests to bytes, not to a name:
+`record_believes` (maya.py:5117) re-reads the file unless the record still answers to its **size, mtime_ns, ctime_ns,
+inode and device** *and* names a digest that is being asked for today (the fields: `tools/maya_import.py:25`). So -
+with a record written by a passing check, and a file of the pinned name and the pinned length:
+
+| the file as it now stands | believed? | why |
+| --- | --- | --- |
+| same bytes, nothing moved | yes | all five fields match; the fast path, no read |
+| other bytes, same length, its mtime put back (`cp` with stamps, `rsync -a`, `touch -r`) | no | new inode, and ctime is when the inode changed |
+| other bytes written into the same file, same length, mtime put back | no | ctime moved, and nothing in user space can set it back |
+| another file's record landed on it (DeepSeek's other table, hard-linked: one name, one size to the byte) | no | inode and device name *which* file the record speaks of |
+| the manifest pin changed, file untouched | no | the remembered digest answers a question nobody is asking |
+| a record written before the identity fields existed | no | a record naming fewer fields than the file has is no proof at all |
+
+Six cases in `tools.test_setup_ds4.AVerificationIsOfBytesNotOfAName`, five of them one per identity field to prove no
+field is decorative, each asserting the read happened and the record was written back true. The one hole left is a
+record file an attacker rewrote whole, which is outside what any checksum-on-disk can defend: whoever can write
+`.maya-verified.json` can write the model too.
+
+**The AMD context ceiling, now tested** (`TheAmdContextCeiling`, 5 cases). On the 32 GiB card and 124 GB of RAM this
+route was measured on, the memory's own arithmetic asks for 262144; `ds4_setup_context` takes 32768 on HIP for
+`1214-maya-xs` and nothing else is capped - not CUDA, not this pack's EXL3 route, not Maya-S. Through
+`set_up_ds4`: with `--yes` and no `--context` the config is written at 32768 and the line the user reads says it is
+"the longest this pack holds its VRAM reserve for on these AMD cards"; with `--context 65536` the config keeps 65536
+and the warning names both numbers, the measured shortfall, and "Your context, your call". Item 5 of the plan is
+therefore verified, not assumed.
+
+**Two suites joined the publication gate**: `tools.test_setup_ds4` and `tools.test_maya_quants`
+(`publish.sh`, gate block). Nothing in that gate called `ds4_model_step` before, which is the whole reason a GGUF
+model set could be accepted on presence and size alone through two publication rounds. `tools.test_maya_hip` stays
+out on purpose: it needs a ROCm install, and on a machine without one its 7 failures say only that.
+
+**One claim retracted.** §12's last line said `tools.test_r9700_strix_regressions` fails when it runs concurrently
+with `tools.test_khv_prod_stability`. Three attempts to reproduce it - each with a full `prod-stability` run
+overlapping the 16-test r9700 suite, and a look-alike `maya-ds4 --model …` process planted in the process table on the
+second - came back clean, and the gate itself runs every suite to completion before starting the next, so no suite
+there reads another's processes. What was seen once during Phase 7 was seen with a dozen other jobs in flight on this
+box and is recorded as unreproduced, not as a property of the pair.
+
+## 14. 7D: what is left to measure on the rig
+
+Nothing here needs a download: all five shards are in `~/models`, and a staging tree of links plus a ~1 GB pack is
+what 7B's cleanup proved costs 26.6 GiB of own bytes at most. Rig time in total: about 1 h 45 m, of which 7D-3 is the
+long pole. Each step runs under its own unit, as §5's lesson says, and writes its own evidence directory.
+
+| step | asks | rig time | disk |
+| --- | --- | --- | --- |
+| 7D-1 | the seven functional expectations against a stock install | ~20 min | ~3 GiB |
+| 7D-2 | the reserve at 3072 and at 1024, with telemetry that reports `MemAvailable` | ~35 min | ~3 GiB |
+| 7D-3 | the HIP build time at this commit | 30-60 min | ~10 GiB |
+| 7D-4 | 7B-3: one command fetching all 264 GiB | 72-96 min of transfer | needs ~280 GiB: a storage decision, not a command |
+
+**Telemetry, corrected first.** 7B's `mem_kb=` came out of the sampler empty because of how it was read:
+`grep "^MemAvailable" /proc/meminfo | cut -d" " -f2` on a line like `MemAvailable:    9145312 kB` selects field 2 of a
+colon-and-*several-spaces* split, which is a blank field. `awk '/^MemAvailable:/{print $2}' /proc/meminfo` is the
+same reading with the whitespace runs collapsed. Better still, do not hand-roll it: `ds4-scored-run.py` already
+samples engine RSS, `MemAvailable`, per-card VRAM and GTT into `start-summary.json`'s `peaks` - which is where the
+Phase 5 report's memory table came from - and it is the numbers 7D-2 needs. Hand-written samplers are how a hole in
+one's own instrumentation goes unnoticed for a whole phase.
+
+**7D-1 - does a first-time install answer the seven?** (closes acceptance B)
+
+```bash
+# rig-01, from a clean clone at the published commit; weights are links into ~/models, no download
+R=~/phase7d; mkdir -p $R/models && cd $R
+git clone -q --branch development https://github.com/iTechMedic/kestrel.git kestrel
+for f in ~/models/DeepSeek-V4.1-Flash-1214-Maya-GGUF/Maya-XS/*.gguf; do ln "$f" $R/models/; done
+$R/kestrel/kestrel.sh --setup --backend hip --model deepseek-1214-maya-xs --gpus 0,1 \
+  --models-dir $R/models --context 32768 --port 8392 --no-start --yes          # own build, own pack, own config
+systemd-run --user --collect --unit=phase7d-smoke -p WorkingDirectory=$R \
+  python3 kestrel/tools/hardware-validation/ds4-scored-run.py --tree $R/kestrel \
+    --bench-config $R/models/maya-ds4.json --pack $R/models/maya-ds4 \
+    --arm fresh --start-index 1 --out $R/evidence/smoke-1 \
+    --corpus kestrel/tools/hardware-validation/bench-subset-40-v2 \
+    --smoke kestrel/tools/hardware-validation/ds4-scored-smoke7.json \
+    --ctx 32768 --port 8392 --expect-starts 1
+```
+Accept: `smoke.jsonl` 7/7 `ok` with `tools` carrying `tool_calls >= 1`, `vision` carrying a `picture_from` inside
+`$R` (not the pack it was linked from) and `toolret`/`multi` `ok`; `start-summary.json` with no `GPUReclaim`
+fallback line and `pack_modified` false. Runtime as measured here: 48-57 s to ready, 155-175 s for the forty items,
+the seven prompts after them.
+
+**7D-2 - the reserve a stock install asks for, and one it can meet.** Four starts of the *same* pack at 32768, two at
+`--reserve-mib 3072` (what the installer writes for AMD) and two at 1024, the value the published measurement was
+taken with, each a copy of `$R/models/maya-ds4.json` with that switch changed and passed as `--bench-config`. Accept:
+the free-VRAM-at-the-layer-card numbers reproduce 7B's 3010-3036 MiB against 3072 asked, so the 36-62 MiB gap is a
+constant of the build rather than a fluctuation; whether 1024 lands at its ask or is short the same amount, which is
+what tells the two explanations apart (a floor the engine cannot honour, versus overhead charged to the reserve);
+`peaks.memavailable_gib` present and non-zero for all four; and either an explicit engine warning about the reserve or
+a recorded absence of one, on every start. Nothing here changes production's own config, and `--reserve-mib 1024`
+starts are made against `$R`, never against the production config.
+
+**7D-3 - the build.** §2's one row that 7B could not fill, because the setup reused a build made earlier in the same
+arm (`03-setup.log:21`). Time the build step alone from a clean clone on the rig -
+`time ./kestrel.sh --build --backend hip` (or `--rebuild` through the setup, which takes the same path) - and record
+the elapsed seconds, the two `--offload-arch` names it compiled for, the compiler and ROCm versions, and the
+`MAYA-BUILD.json` it writes, next to the `MAYA-BUILD.json` 7B kept from the `47e8002f` build.
+
+**7D-4 - the whole download.** Only with a storage decision: 186 GiB free against ~280 GiB of pinned GGUF, and
+`~/models` may not be touched (production reads it). What it would add over 7B-2 is the end-to-end single-command
+path and 264 GiB of continuous transfer endurance; everything else - pin verification, resume, digest of the resumed
+file - is already measured in §12.
+
+**Stop conditions** are §9's, unchanged: a production file's inode, size or mtime moves; a hard link resolves outside
+`$R`; the layer card reports under 256 MiB free at a layer card; an engine start exceeds its §6 budget. **Rollback**
+is §7's, with §12's numbers in mind: the staging tree's own bytes are 26.6 GiB at most, deleting links frees nothing,
+and the evidence directory is kept.
