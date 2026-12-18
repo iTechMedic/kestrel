@@ -415,6 +415,26 @@ class StateIsolation(unittest.TestCase):
             module_runner.guard_no_live_engine(proc=str(self.pack / "no-such-proc"), own_pid=os.getpid())
         self.assertIn("cannot be read", str(got.exception))
 
+    def test_the_wrapper_that_started_this_run_is_not_an_engine_beside_it(self):
+        """`systemd-run --wait --pack …/maya-ds4` carries this start's own argv and outlives the exec: read as an engine
+        beside the run, it refused four starts on a machine that had none beside them.  A carrier that is not this run's
+        ancestry still is one, and a process that calls itself an engine is refused wherever it sits."""
+        with tempfile.TemporaryDirectory() as fake:
+            proc = Path(fake) / "proc"
+            wrapped = ["systemd-run", "--user", "--collect", "--wait", "--pack", str(self.pack / "maya-ds4"), "--arm"]
+            self.make_pid(proc, 9, wrapped, ppid=1)                              # (the unit this run runs under)
+            self.make_pid(proc, 100, ["python3", "ds4-scored-run.py", "--pack", str(self.pack / "maya-ds4")], ppid=9)
+            self.assertIsNone(module_runner.guard_no_live_engine(proc=str(proc), own_pid=100))
+            self.make_pid(proc, 700, wrapped, ppid=1)                            # (another start, the same shape)
+            with self.assertRaises(SystemExit) as got:
+                module_runner.guard_no_live_engine(proc=str(proc), own_pid=100)
+            self.assertIn("pid 700", str(got.exception))
+            self.make_pid(proc, 800, ["maya-ds4", "--serve", "--pack", "/p"], ppid=1)
+            (proc / "100" / "status").write_text("PPid:\t800\n")       # (… and one that started this run by its own name)
+            with self.assertRaises(SystemExit) as got:
+                module_runner.guard_no_live_engine(proc=str(proc), own_pid=100)
+            self.assertIn("pid 800", str(got.exception))
+
     @staticmethod
     def make_pid(proc, pid, argv, ppid=1, exe=None):
         d = Path(proc) / str(pid)

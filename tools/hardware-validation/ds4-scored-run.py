@@ -215,13 +215,36 @@ def processes(proc="/proc"):
 def is_engine_process(p):
     """A Maya engine serving, or a front end holding one.  Wider than `khv-exe-verify.py:is_engine`, which knows
     only the GLM names - and that file stays as it is, because the GLM stages are tuned to what it detects."""
+    return serving(p) or carries_the_pack(p)
+
+
+def serving(p):
+    """It calls itself a Maya engine, or it is the front end holding one: the process' own name, not its arguments."""
     argv, exe = p["argv"], p["exe"]
     names = [os.path.basename(a) for a in argv[:1]] + ([os.path.basename(exe)] if exe else [])
     if any(n in ENGINE_NAMES for n in names) and any(a.startswith("--") for a in argv[1:]):
         return True                                    # `maya-ds4 --serve ...`, or any flagged Maya invocation
-    if "server.py" in names and "--engine" in argv and "maya" in argv:
-        return True
+    return "server.py" in names and "--engine" in argv and "maya" in argv
+
+
+def carries_the_pack(p):
+    """An engine reached through a wrapper: it names the pack it holds without calling itself one.  Read loosely -
+    whatever argv mentions the pack - because an engine started by a script is still an engine; see `ancestors` for
+    the one carrier that cannot be beside this run: the command line that started it."""
+    argv = p["argv"]
     return "--pack" in argv and any("maya-ds4" in a for a in argv)
+
+
+def ancestors(table, pid):
+    """Every pid this process was started by.  `systemd-run --wait`, `sudo`, `timeout` and a shell's `-c` carry our own
+    argv - including `--pack <dir>/maya-ds4` - and outlive the exec, so the loose reading above would refuse a start
+    on account of the very wrapper it is running under.  Nothing that started this run can be an engine beside it."""
+    by_pid = {p["pid"]: p for p in table}
+    seen, at = set(), by_pid.get(pid)
+    while at is not None and at["pid"] not in seen:
+        seen.add(at["pid"])
+        at = by_pid.get(at["ppid"])
+    return seen
 
 
 def descendants(table, root_pid):
@@ -246,7 +269,9 @@ def guard_no_live_engine(proc="/proc", own_pid=None):
         raise SystemExit("refusing to start an engine: the process table at %s cannot be read.  A start that cannot "
                          "check for a live engine is a start taken beside one." % proc)
     mine = descendants(table, own_pid) if own_pid else set()
-    foreign = [p for p in table if is_engine_process(p) and p["pid"] not in mine]
+    wrappers = ancestors(table, own_pid) if own_pid else set()
+    foreign = [p for p in table if p["pid"] not in mine
+               and (serving(p) or (carries_the_pack(p) and p["pid"] not in wrappers))]
     if foreign:
         raise SystemExit("refusing to start: an engine is already running - %s.  Stop it by whoever started it; this "
                          "tool never terminates an engine it did not start."
