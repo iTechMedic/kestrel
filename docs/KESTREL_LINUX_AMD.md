@@ -107,7 +107,7 @@ RAM to spare, or with other big programs running beside Kestrel, keep swap on an
 Install ROCm first ([the AMD guide](AMD_MAYA.md) lists the packages per distribution), then:
 
 ```sh
-git clone https://github.com/iTechMedic/kestrel.git && cd kestrel
+git clone -b development https://github.com/iTechMedic/kestrel.git && cd kestrel
 ./kestrel.sh --setup --backend hip --model DeepSeek-V4.1-Flash-1017 --ds4-quant exl3-2.25 --gpus 0,1 --context 262144
 ```
 

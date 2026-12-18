@@ -33,9 +33,14 @@ lists the paths.
 ## Quick start
 
 ```sh
-git clone https://github.com/iTechMedic/kestrel.git && cd kestrel
+git clone -b development https://github.com/iTechMedic/kestrel.git && cd kestrel
 ./kestrel.sh
 ```
+
+Kestrel's releases are published on the `development` branch, so the clone names it. A plain `git clone` follows the
+repository's default branch instead, which trails the release line by hundreds of commits and will not know the models
+listed here: if `./kestrel.sh --version` names a build older than the latest [CHANGELOG](CHANGELOG.md) entry, run
+`git fetch origin && git checkout development`.
 
 The first run asks which model you want, downloads it, builds everything once and **starts the model**. Then open
 `http://127.0.0.1:8080`. Windows: `START-KESTREL.bat` instead of `./kestrel.sh`. More in [Install](#install).
