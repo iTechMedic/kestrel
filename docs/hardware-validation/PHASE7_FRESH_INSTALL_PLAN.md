@@ -586,7 +586,10 @@ Evidence is committed on the private side at `raw/phase7d-20261218/` - its `READ
 `answers.jsonl`, the forty from the same start, with its engine log and start summary), and `20261218T062854Z-7d2/`
 (06:28-06:38Z: both configs and the one-line diff between them in `00-header.txt`, one directory per start with its
 engine log and its six items, `02-engine-lines.txt` with the four starts' reserve and expert lines side by side, and
-`03-comparison.txt`, the table below as it was folded).
+`03-comparison.txt`, the table below as it was folded). The logs themselves stay out of git, as every log in this tree
+has: their sha256 and sizes are rows in `RAW_INDEX.sha256` (176 of them now), and the lines the report quotes are
+committed beside them - `03-setup-lines.txt`, `04-func/engine-lines.txt`, `02-engine-lines.txt` - so every number
+below can be read without the rig in reach.
 
 ### 7D-1: acceptance B closed - a stock install answers the seven
 
@@ -603,9 +606,15 @@ The stock path - `kestrel.sh --setup --backend hip --model deepseek-1214-maya-xs
 | multi | a second turn that leans on the first | answered (`pixel`) | ✓ |
 | toolret | the tool's answer fed back | restated: 340 prompt tokens carried it, 14 produced, `stop` | ✓ |
 
-The same start answered all forty frozen items (40/40 in 205 s, 72 s to ready), `pack_modified: false`, no
-`GPUReclaim` fallback line in its engine log, and the engine it started was the one this arm built - `e2e834d00ab5…`,
-which is what `--expect-sha` holds it to.
+The same start answered all forty frozen items - `asked 40, answered 40`, 205 s wall, 72 s to ready - and grades
+**38/40** under the frozen scorer in the rig's sandbox (`05-score.txt`, with the command that produced it beside it):
+`rsn-01` failed on `got 0.286286, wanted 16643.4`, `rsn-03` on `got 51585, wanted 51575`. One start of one route is
+not a comparison, so that 38 says nothing about Phase 5's 37/40, which was two routes of three starts each measured
+against each other. Before any of it scored, the subset loader proved the corpus's lineage (`40/40 items and answers
+byte-identical to bench-corpus`, with the 17 budget lines the subset manifest declares) and the digest the start
+recorded - `8d1d0315…` - is the one the frozen corpus carries at this commit, which is what 7B's interrupted download
+and 7C's manifest checks were about. `pack_modified: false`; no `GPUReclaim` fallback line in its engine log; and the
+engine that answered is the one this arm built, `e2e834d00ab5…`, which is what `--expect-sha` holds a start to.
 
 ### 7D-2: the reserve asked at 3072, and at 1024
 
