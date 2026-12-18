@@ -628,16 +628,21 @@ line `"3072"` → `"1024"`), four independent starts in ABBA order, six timed it
 
 In the order §14 asked:
 
-* **The build constant reproduces.** `ds4: CUDA0: 3036 MiB of VRAM free with everything loaded (the reserve 3072 MiB)`
-  in all three starts made at 3072 - 7D-1's among them - inside 7B's 3010-3036. The 36 MiB over the ask is a constant
-  of the build, not a fluctuation; that is the test §14 set, and it holds.
-* **The reserve is a sizing target, not a floor a run stays above.** At the memory plan both asks are honoured - 3036
-  against 3072, 1178 against 1024 - and across the requests both fall by the *same* 307 MiB (3036 → 2729, 1178 → 871).
-  The engine says what it does about that: *"CUDA0 keeps 192 MiB free beside the 1024 MiB reserve (measured on this
-  PC: the start and the requests allocate that much after the memory plan)"* - a line it prints at 1024 and not at
-  3072, because at 3072 it considers the ask to cover the extra. Two things follow, and both are measured now: the
-  extra it measured (192) is smaller than what these starts allocated (307), and neither setting is met during a
-  run. Asking 3072 does not keep 3072 free; it sizes where the layers and experts go.
+* **The plan at 3072 reproduces.** `ds4: CUDA0: 3036 MiB of VRAM free with everything loaded (the reserve 3072 MiB)`
+  in all three starts made at 3072 - 7D-1's among them, and §18's two - inside 7B's 3010-3036. The plan comes in 36
+  MiB *short* of the ask, and short by the same 36 every time: that is the test §14 set, and it holds. The 1024 side
+  does not repeat at all - 1178 here, 986 and 966 in §18, a spread of 212 MiB on one binary and one pack - and §18
+  names the file the difference comes from.
+* **The reserve is a sizing target, not a floor a run stays above.** At the memory plan the two asks land within
+  36 MiB of what was asked - 3036 against 3072, 1178 against 1024 - and across the requests both fall by the *same*
+  307 MiB (3036 → 2729, 1178 → 871). The engine has a story for part of that: *"CUDA0 keeps 192 MiB free beside the
+  1024 MiB reserve (measured on this PC: the start and the requests allocate that much after the memory plan)"*, from
+  `src/core/vram_late.hpp`. §18 says why the 192 must not be read as a constant: it is one row of the pack's own
+  record (`maya-ds4/vram-late.txt`, keyed by card, context, seqs, tp, chunk, drafter, vision and share, the MiB after
+  a tab), the engine re-measures that row as it runs, and this card's row for the drafting configuration has now been
+  seen at 192, 224 and 448. Comparing a stored sample with a run total explains nothing; what holds across both
+  settings and both phases is that neither ask is met during a run. Asking 3072 does not keep 3072 free; it sizes
+  where the layers and experts go.
 * **What the bigger ask buys, and what it costs.** 273 experts move off the layer card to the APU helper - 1.94 GB by
   the engine's own `experts 20.15 GB` → `22.09 GB`, +1.8 GiB of helper GTT - and decode costs 2.0 tok/s, 2.1 %.
   `MemAvailable` stayed at 12.69 GiB or above in all four, nothing was OOM-killed, no allocation failed, no
@@ -645,15 +650,18 @@ In the order §14 asked:
 * **The limits of this reading.** Six items per start, not forty - `--limit 6`, which the runner's own help calls "a
   smoke, not evidence", and this section treats it that way. These floors are therefore *not* the same measurement as
   §12's 590-629 MiB - that is where a run through all forty items at 1024 asked lands - and the two must not be quoted
-  against one another. §17 is the command that closes the gap. Ready times (48-93 s) spread with page-cache warmth,
-  not with the reserve. `peaks.gpureclaim_gib` is a counter, not this start's allocation, and is not compared across
-  phases.
+  against one another. §18 is that forty-item measurement, run afterwards on the next candidate. Ready times (48-93 s)
+  spread with page-cache warmth, not with the reserve. `peaks.gpureclaim_gib` is a counter, not this start's
+  allocation, and is not compared across phases.
 * **The decision left here, with the number known.** 3072 stays the AMD default: it is what the safety story of §6 and
   §12 assumes, and its cost is now measured at 2 %. AMD's default could go to 1024 and recover that 2 % - it was
   stable here too - but on a shorter run than the one that found the shortfall, so that is the owner's call rather
-  than this phase's. What is no longer supportable is any claim that the reserve is held *during* a run, at either
-  setting; `maya.py:832`'s note and the setup's ceiling warning now say what was measured instead of the EXL3 arm's
-  figures, which is what §15's correction asked for.
+  than this phase's. §18 has since run the forty-item comparison, on the next candidate and on this pack: the two
+  settings fall the same distance short of the ask (343 and 556 MiB at 3072, 345 and 558 at 1024), so by §17's own
+  criterion the 2.2 % is the whole story for headroom, and 3072 now stays the default by decision rather than for want
+  of a measurement. What is no longer supportable is any claim that the reserve is held *during* a run, at either
+  setting; `maya.py`'s note and the setup's ceiling warning carry both phases' measured ranges (§16 and §18) instead of
+  the EXL3 arm's figures, which is what §15's correction asked for.
 
 ### 7D-3: the build, timed - §2's row 7B could not fill
 
@@ -791,3 +799,120 @@ printed itself (`02-engine-lines.txt`), a scalar in its start summary (`peaks.*`
 (`01-outside-samples.txt` - the sampler that §12 caught writing `mem_kb=` with no value, now recording
 `MemAvailable` floors). `peaks.gpureclaim_gib` is a counter of reclaimed bytes, not a VRAM reading, and no comparison
 in this document crosses a phase with it. Whatever gets collected next should stay inside those three columns.
+
+## 18. 7E as run (2026-12-18): the forty items at both reserves, and the candidate's installer and server
+
+§17's one open measurement, authorized and run on rig-01 (R9700 gfx1201 + 8060S gfx1151, ROCm 10.1): the frozen forty
+items, both reserves, four independent starts in ABBA order at `--ctx 32768`, one pack and one engine binary, no
+`--limit`. Publication stayed on hold throughout, and no production config or process was touched.
+
+**What was staged, and what was reused on evidence rather than on assumption.** The rig's tree is the sanitized
+candidate `1ba4b1a849cb2ad5f673a83d9d68845b701ef8b4`, tree `8a74422c05b73bdafdc30e522c7739699e1bdafb`, `dirty: 0`. Its
+delta from the 7D-accepted `57a17af2…` is 10 commits over 12 files, with no native input among them - no `src/`, no
+`include/`, no `cmake/`, no `CMakeLists.txt`, no `third_party/ggml` - so 7D's HIP build was reused, proven by three
+digests (`06-pack-and-build-identity.txt`): the engine binary `e2e834d00ab5…5ab140aec` byte-identical in the two trees,
+`MAYA-BUILD.json`'s stamp `src 2cf39a70fed5ffe5` identical, and the venv's `pip freeze` digest identical (`9270f2ca65e3…`).
+The pack was not copied: the candidate's own setup rebuilt it from the same five shards, and every tensor-bearing
+artefact came out byte-identical to the accepted pack - `tensors.txt`, `engram.bin`, `expert-profile.bin`,
+`sources.json` and the tokenizer files - with `ds4.txt` differing in the one line that records its own `model_dir`.
+The three per-run caches (`lane-times.txt`, `lt-picks.txt`, `vram-late.txt`) differ by run, as they should.
+
+| start | asked | the plan (engine line) | floor over the run (`peaks`) | short of the ask by | experts on the layer card | helper GTT | `MemAvailable` floor | decode tok/s | prefill tok/s | drafts kept | `length` finishes | score |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| a · r3072 | 3072 | **3036 MiB free** | **2729 MiB** | 343 MiB | 2687 of 15744 · 20.15 GB | 86.99 GiB | 14.56 GiB | 85.14 | 141.0 | 4158/4751 (87.5 %) | 1 | **38/40** |
+| b · r1024 | 1024 | 986 MiB free | 679 MiB | 345 MiB | 2989 · 22.30 GB | 84.99 GiB | 14.58 GiB | 87.41 | 151.4 | 4229/4804 (88.0 %) | 1 | **39/40** |
+| c · r1024 | 1024 | 966 MiB free | 466 MiB | 558 MiB | 2989 · 22.30 GB | 84.99 GiB | 14.99 GiB | 87.79 | 30.6 | 4187/4767 (87.8 %) | 1 | **39/40** |
+| d · r3072 | 3072 | **3036 MiB free** | **2516 MiB** | 556 MiB | 2687 of 15744 · 20.15 GB | 86.99 GiB | 15.13 GiB | 86.31 | 29.9 | 4174/4749 (87.9 %) | 1 | **38/40** |
+
+* **The plan at 3072 reproduces; at 1024 it does not, and the reason is a file.** 3036 MiB in both 3072 starts, the
+  same reading 7D's three gave, 36 MiB short of the ask every time. At 1024 the three starts made on this pack planned
+  1178 (7D), 986 and 966 MiB: a 212 MiB spread on one binary and one pack. `maya-ds4/vram-late.txt` is where that
+  lives - the engine's record of what the start and the requests allocate after the memory plan, one row per card,
+  context, seqs, tp, chunk, drafter, vision and share, the MiB after a tab. This pack entered 7E carrying rows of 384
+  (no drafter) and 192 (with one), written by the setup's own calibration at 3072; starts a and b appended 224 for the
+  drafting configuration and c and d appended 448. 7D's 1024 start printed *"CUDA0 keeps 192 MiB free beside the
+  1024 MiB reserve (measured on this PC…)"* and planned 154 MiB above its ask; 7E's two printed no such line and
+  planned 38 and 58 MiB below theirs. So the 192 is one re-measured sample of a per-configuration quantity, not a
+  constant of the build, and §16's arithmetic - 192 measured against 307 spent - compared a stored row with a run total
+  and explained nothing. What the row does decide is the plan, which is why the same ask plans 192 MiB apart in two
+  phases.
+* **The arithmetic §17 asked for.** What the requests took out of what the plan left is 307 MiB in the first start of
+  each pair (3036 → 2729, 986 → 679) and 500-520 MiB in the second (3036 → 2516, 966 → 466). Measured against the ask,
+  the reserve came up 343 and 556 MiB short at 3072, and 345 and 558 MiB short at 1024 - the same distances on both
+  settings, forty items deep as at six. §17 said which answer would decide the default: "if both fall the same
+  distance, the 2 % is the whole story and 3072 should probably come down". That is the answer. §16's floor column
+  stands (it is `peaks.card1:discrete:vram_free_mib`, per start); its "36 MiB over the ask" was a sign error, and its
+  reserve bullet now reads as this section's mechanism.
+* **What the bigger ask buys, at forty items.** 302 experts and 2.15 GB move off the layer card to the APU helper
+  (2687 → 2989 of 15744, 20.15 → 22.30 GB), helper GTT 86.99 → 84.99 GiB, and decode costs 1.9 tok/s: 85.72 tok/s mean
+  weighted at 3072 against 87.60 at 1024, **+2.2 %**, with the ordering holding in both pairs. Drafting acceptance is
+  indistinguishable - 8332 of 9500 drafts kept (87.7 %) at 3072, 8416 of 9571 (87.9 %) at 1024, per-position rates the
+  same shape - so the speed belongs to the experts on the card, as §16 said, and not to the drafter. Prompt tokens
+  asked were the same to within one (11654 against 11653), so the two settings answered the same work.
+* **The accuracy finding, which went the other way.** Both 3072 starts score 38/40, losing `rsn-01` and `rsn-03`; both
+  1024 starts score 39/40, losing only `rsn-01` (`04-scores.json`, the frozen scorer in the rig's sandbox, rules v2,
+  the digest each start recorded being `8d1d0315124198f6a6ae…`). `rsn-01` - `got 0.286286, wanted 16643.4` - is the
+  length-capped item every 1214 start has lost, 7D's, Phase 5's and these four among them. `rsn-03` - `got 51585,
+  wanted 51575` - tracks placement: it failed in all three starts made at 3072 across the two phases and passed in
+  both made at 1024. Two starts against two, one item, a numeric-reproduction item whose margin is ten parts in fifty
+  thousand: that is enough to stop claiming the bigger reserve is the safer route on accuracy, and not enough to
+  prefer 1024 on it. What is measured is that *which* item is lost depends on where the experts sit.
+* **The prefill numbers are not comparable, and that is worth reading before the table is.** 141.0 and 151.4 tok/s in
+  the first two starts, 30.6 and 29.9 in the last two, with wall time doubling (176-185 s against 371-376 s). The pack
+  was warm for a and b - the setup had just read the shards through its own calibration - and its pages were gone by c
+  and d, so prefill then waited on expert reads while decode, which waits on them either way, stayed at 85-88 tok/s in
+  all four. This is also why the first and second halves of the ABBA spent different amounts of VRAM after the plan.
+  Ready times spread the same way (48-51 s against 63 s), which is §16's page-cache note again, not a reserve effect.
+  A rerun that wanted prefill comparable would warm the cache before each start.
+* **Nothing else moved.** 40 asked and 40 answered in every start; one `length` finish per start (`rsn-01`'s own
+  budget) and 39 `stop`; the seven functional prompts 7/7 ok in all four starts (`smoke.jsonl`, the same sidecar
+  digest `c589f86127a2…`), including the one prompt that answers with a tool call and the picture described from the
+  arm's own folder; `pack_modified` false and "pack untouched (13 files)" in all four; no `GPUReclaim` fallback line
+  in any engine log; no allocation failure and no OOM kill; `MemAvailable` never below 14.56 GiB, its lowest sample of
+  the whole campaign 14.58 GiB over 277 samples.
+* **The candidate's installer and server, exercised the same day** (`08-cpu-suites.txt`, `09-models-page.txt`,
+  `09b-models-page-keyed.txt`, `10-catalog-rows.txt`). On Linux, in this tree with its own venv (Python 3.15.3): the
+  deletion and switching suites pass - `serve/test_models.py` OK with one skip, `serve/test_qwen4moe_models.py` OK,
+  `serve/test_model_api.py` OK, and the three as one package OK with four skips - and so do `tools/test_maya_quants.py`
+  and all 25 of `tools/test_setup_ds1214_unsloth`, `ModelsPage.test_the_exl3_route_is_a_row_of_its_own` among them. The
+  external-sentinel arm ran on Linux in both spellings of the models root - as itself and through a link - with a
+  sentinel file and directory outside the target: both `ok`, the sentinel's digest and directory contents identical
+  before and after (`08-sentinel-real.txt`, `08-sentinel-link.txt`). Live, the routes the Models page uses answer 401
+  without the api key and 200 with it (`/models`, `/v1/models`, `/api/models`, `/api/catalog`), `/v1/models` reports the
+  loaded `deepseek-v4.1-flash-1214` with `n_ctx` 32768, and the catalogue the page draws its rows from -
+  `/api/catalog`, 80 rows - carries the route this phase added: `deepseek-1214-exl3 · DeepSeek V4.1 1214 · EXL3 2.9 bpw
+  · by LibertAIDAI`, beside the 1214 GGUF routes. The page's own HTML is a script shell, so the row was read where the
+  page reads it rather than out of markup. One harness note: serving a config straight out of an evidence folder makes
+  `/api/models` answer `models: []`, because `Service.models_root()` is the folder the served config sits in
+  (`serve/server.py:4170-4176`); the check was redone with the config in a models root, which is what the first
+  version of it should have been.
+* **The regressions, by test id, against the published `47e8002f`,** same machine, same interpreter, same two
+  discovery commands: `serve` 1634 tests and 19 FAIL/ERROR lines, 12 ids → 1636 tests, 14 lines, 7 ids; `tools` 2104
+  tests, 36 lines, 35 ids → 2120 tests, 33 lines, 32 ids. **Nothing newly failing in either package.** The five ids
+  that stopped failing in `serve` are the four deletion/switching and list-match defects §16 closed plus the
+  `TCP_NODELAY` assertion §16's item 4 re-wrote; the three in `tools` are `test_setup_ds4`'s portable-temp-dir and
+  disk-space tests §13 fixed. Every survivor is the same test failing for the same reason as at the published commit,
+  the `jsonschema`-absent family in `serve` and the `$TMPDIR`-spelling and platform-reading families in `tools` (§15).
+* **The defaults, unchanged, and why.** 3072 MiB and 32768 stand; EXL3 stays optional and experimental; no engine
+  argument, placement rule or quant default was touched this phase. §17's criterion now points at 1024 - the ask buys
+  placement and 2.2 % of decode, and one accuracy item went the other way - but a default that leaves 466 MiB free on
+  a 31.9 GB card was measured in two starts of one campaign on a headless rig, and the reserve exists so that a
+  desktop has somewhere to go. Lowering it is the owner's call, and it wants its own floor measured on a machine with
+  a compositor on it first. What this section does settle is that neither setting holds its reserve during a run, at
+  six items or at forty, and that no claim of holding it is publishable.
+* **Limits, so this is quoted correctly.** One pack, one PC, one ROCm, two starts per setting; `n=2` is enough to say
+  the shortfall does not depend on the ask and not enough to rank the settings on accuracy. The floors are the
+  runner's own `peaks` scalar and the engine's readings are rounded to 0.1 GB, so nothing here is claimed to a
+  resolution finer than ~100 MiB. 65536 remains unmeasured on this pack, as §17 says. Two defects of this phase's own
+  harness came out of the campaign and were not fixed, to keep the phase's scope: `ds4-scored-run.py:819` takes
+  `--port` without a range check (a 6-digit value costs a start directory and a non-zero exit), and its Models-page
+  curl needs the per-start api key and a port the server actually bound - which is why the page check became its own
+  exercise after the four timed starts.
+
+Evidence: `~/phase7e/evidence/20261218T162140ZZ-7e2/` - `00-header.txt` (the two configs, one line apart),
+`01-outside-samples.txt` (277 samples), `02-engine-lines.txt` (the four starts' reserve, expert, helper and late lines
+as printed), `03-comparison.json`, `04-scores.json` (per-item verdicts), `05-speeds.json`, `06-drafting.json`,
+`07-floors.json`, `08-cpu-suites.txt` with `08-sentinel-{real,link}.txt`, `09-models-page.txt`,
+`09b-models-page-keyed.txt` with `09b-api-models.json`, `10-catalog-rows.txt` with `10-catalog.json`,
+`log-{a,b,c,d}.txt` and the four start directories. Raw evidence stays private; the digests and readings it supports
+are in this section.
