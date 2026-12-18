@@ -1,5 +1,5 @@
 # sha256 of every raw artefact kept out of git (evidence store, host rig-01 copies under ~/khval)
-# 157 files, generated 2026-12-12
+# 157 files, generated 2026-12-12; 5 more on 2026-12-18 (the 7D profiler blobs), 162 in all
 96ccf33d28772ec1b133d0f2bad1a0d6a3ff071b4662bc325f3a8bf88a434e97  raw/build-r101-A.log.gz  183032
 1f7552c91cd2b8c75024d24b33a1f459b593970e8a060d73f5af65dd78608ed5  raw/build-r101-B.log.gz  338367
 b045ac6b2e9e88c5995adfd919af5623481944c8e06ce2494b2c7c0b532252c3  raw/build3-A.log.gz  345163
@@ -157,3 +157,8 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  raw/sysfs-laun
 e21f1bbc52dca71a0ddda0b75c85ec62cad8b854f90239a593fd1ab495278bac  raw/sysfs-p2p0.csv  14920
 7ab0bbfe91328d1b5bf064ec78b188e676edf311b0bbf7343186a088de0f0e0d  raw/sysfs-p2pnpc.csv  8612
 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  raw/sysfs-parityA.csv  0
+6bad4eb389f00af0874f46b9f1ae210ebd686e212e5e7e30247b0b1f0c32f7d8  raw/phase7d-20261218/20261218T062258Z-7d1-smoke/04-func/profile-this-run.bin  66048
+03a32b8f0adeb7ddaa892b5d5d6e44b98cc609467d5127a38f50d2eeb3a9525a  raw/phase7d-20261218/20261218T062854Z-7d2/2a-start-3072-1/profile-this-run.bin  66048
+78efecaa28bb743c61d3754513d4b93fde43af8f4a17d9d969cbfd2c94bffcc3  raw/phase7d-20261218/20261218T062854Z-7d2/2b-start-1024-1/profile-this-run.bin  66048
+78efecaa28bb743c61d3754513d4b93fde43af8f4a17d9d969cbfd2c94bffcc3  raw/phase7d-20261218/20261218T062854Z-7d2/2c-start-1024-2/profile-this-run.bin  66048
+ed3e3dd3a7638af243d97ad511ce903154da61d1d7d2e139ad0ec6baa788b626  raw/phase7d-20261218/20261218T062854Z-7d2/2d-start-3072-2/profile-this-run.bin  66048

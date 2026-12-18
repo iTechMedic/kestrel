@@ -578,8 +578,15 @@ port. The weights are hard links into `~/models`, and all five still share the i
 before and after - nothing moved. The tree shows 265 GiB, of which **921 MB are its own bytes**; the rest are
 production's, reached by link. The rig's root: 185 GiB free, 91 % used.
 
-Evidence: `$R/evidence/20261218T060341Z-7d1/` (7D-1: the build, the binary's digest, the seven) and
-`20261218T062854Z-7d2/` (the four starts; `03-comparison.txt` is the table below as it was folded).
+Evidence is committed on the private side at `raw/phase7d-20261218/` - its `README.txt` says what every file is, and
+`publish.sh`'s raw rule keeps the folder off the public line - and stands on the rig as written under `$R/evidence/`:
+`20261218T060341Z-7d1/` (06:03-06:21Z: production's inventory either side, the arm's inodes, `03-MAYA-BUILD.json`,
+`03-binary.sha256`, `03-setup.log` with the stock command and its `real` 17 min 59 s),
+`20261218T062258Z-7d1-smoke/04-func/` (06:22-06:26Z: `smoke.jsonl` - the seven rows the table above is read from - and
+`answers.jsonl`, the forty from the same start, with its engine log and start summary), and `20261218T062854Z-7d2/`
+(06:28-06:38Z: both configs and the one-line diff between them in `00-header.txt`, one directory per start with its
+engine log and its six items, `02-engine-lines.txt` with the four starts' reserve and expert lines side by side, and
+`03-comparison.txt`, the table below as it was folded).
 
 ### 7D-1: acceptance B closed - a stock install answers the seven
 
