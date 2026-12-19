@@ -11,14 +11,21 @@ fixes taken from the v1.2.32 line (see `docs/hardware-validation/PHASE10A2_UPSTR
   Setup default context is **32768**; **65536 is a measured opt-in** for this pack and stays the
   user's to ask for (the reserve warning explains what is not known). **262144 was demonstrated on
   this one machine and is experimental**: a 261 716-token prompt read whole with exact needles, and
-  two such contexts ran concurrently from one start — at about half the solo decode rate, with a
-  conversation that finishes reading while the other still prefills decoding at a trickle. Nothing
+  two near-full-window contexts (261 702 and 261 720 prompt tokens) ran concurrently from one start —
+  at about half the solo decode rate, with a conversation that finishes reading while the other still
+  prefills decoding at a trickle (0.58 tok/s measured). The optional cone-plus-rounds tuning pair
+  (`DS4_YOCO_CONE=1` with `MAYA_DS4_READ_ROUNDS=3`, experimental and off by default) raised the waiting
+  conversation's output during the other's 24 K read, but the worst single streaming interruption
+  measured with it stayed about 10 seconds (Phase 9L-C). Nothing
   here claims anything for another card, pack or reserve (Phases 8A, 9B, 9C).
 - **Upstream fixes backported from Project Maya v1.2.20–v1.2.22** (original SHAs recorded in the
-  commits): the corrected DeepSeek 1214 Maya-XS download pin (`789e7b60`), malformed tool names
-  answered with a 400 instead of a dead request handler (`fbff62e5`), loop-guard detection of
-  repeated multi-tool batches (`ccb009bd`), the concurrent-conversation indexer correctness fix
-  (#1743, `1e5b51f9`), and the AMD/NVIDIA mixed-GPU reserve-restart fix (`c8c42859`).
+  commits): the corrected DeepSeek 1214 Maya-XS download pin (`789e7b60`), tool names that carry a
+  `::` (in the name or the namespace) or conflict with an explicit namespace answered with a 400 on
+  the DeepSeek encoding path instead of killing the request handler — the rejection conditions
+  covered by the conformance suite; other renderings pass such names through as before (`fbff62e5`),
+  loop-guard detection of repeated multi-tool batches (`ccb009bd`), the concurrent-conversation
+  indexer correctness fix (#1743, `1e5b51f9`), and the AMD/NVIDIA mixed-GPU reserve-restart fix
+  (`c8c42859`).
 - **1214 EXL3 is deferred**: the checkpoint's EXL3 route is offered nowhere; a PC that set it up
   before keeps its row and its config. GGUF quants are the offered route.
 - Kestrel branding, dashboard and update behavior, GLM Quality/Turbo profiles, ROCm 10.1 device

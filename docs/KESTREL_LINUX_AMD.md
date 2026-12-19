@@ -152,9 +152,11 @@ Five things mark this route, and they are measurements, not taste:
   whose §6 explains why that phase left the shipped figure at 32768).
 - **Above 65536: 262144 has been demonstrated on this PC, and stays experimental.** On this one machine - the same
   pack, these two cards, ROCm 10.1, P2P off - a 261 716-token prompt (99.8 % of the window) was read whole, answered
-  with its needles exact, cached, and a longer prompt refused; DSpark drafting is worth +60 % decode there
-  ([Phase 9B](hardware-validation/PHASE9B_1214_SPECDEC_256K.md)). With `--parallel 2` two conversations of 262 144
-  tokens each ran at once from one start: 6/6 needles across the two contexts, no cross-conversation leakage, the
+  with its needles exact, cached, and a longer prompt refused. The +60 % decode improvement measured for DSpark
+  drafting belongs to the Phase 9B benchmark at the 32768 configured context (64.11 against 40.06 tok/s); at 262144
+  itself the measured decode was 62.4 tok/s, 2.7 % under the 32K rate
+  ([Phase 9B](hardware-validation/PHASE9B_1214_SPECDEC_256K.md)). With `--parallel 2` two near-full-window
+  conversations - 261 702 and 261 720 prompt tokens, 99.83 % and 99.84 % of the window - ran at once from one start: 6/6 needles across the two contexts, no cross-conversation leakage, the
   second full context costing 8 MiB of VRAM and nothing measurable in RAM - but each conversation decodes at about
   half the solo rate (~30 tok/s against ~64), two full prompts filling together took 480 s against 238 s for one,
   and a conversation that finishes reading while the other still prefills decodes at a trickle (0.58 tok/s measured)
@@ -180,8 +182,10 @@ no supported installer route writes it. On this pack it initializes and runs the
 sized by the first chunk the server sees and never grows: every larger prompt chunk then fails with an explicit
 engine error (`DS4_HELPER_PROMPT: chunk size grew past N`) and an empty answer, and the engine's read-progress line
 can still print the failed rows as read. Nothing wrong is ever presented as an answer - the request ends as an error
-with zero generated tokens - but the path is unusable for any real request order, and the two engine defects are filed
-for upstream ([Phase 9L-C](hardware-validation/PHASE9L_C_GGUF_HELPER_AND_COMBINED.md) §3). Do not enable it.
+with zero generated tokens - but the path is unusable for any real request order
+([Phase 9L-C](hardware-validation/PHASE9L_C_GGUF_HELPER_AND_COMBINED.md) §3). The scratch-allocation defect was
+subsequently corrected upstream in v1.2.21, which this release's engine base (v1.2.19 plus listed backports) does
+not carry. Do not enable it.
 
 ## 5. The tuned config
 
