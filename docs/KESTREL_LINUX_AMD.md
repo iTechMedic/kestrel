@@ -129,7 +129,7 @@ runs Maya-XS ([its page](MODELS.md#deepseek-v41-flash-1214-in-libertaidais-exl3-
 ./kestrel.sh --setup --backend hip --model deepseek-1214-maya-xs --gpus 0,1 --context 32768
 ```
 
-Three things differ from the 1017 route, and they are measurements, not taste:
+Five things mark this route, and they are measurements, not taste:
 
 - **Context: 32768 is what the setup offers; 65536 is measured, and stays the user's to ask for.** This pack fills
   the R9700 with experts and no start of it has held the reserve its setup asked for, at either context - so "until
@@ -150,6 +150,22 @@ Three things differ from the 1017 route, and they are measurements, not taste:
   [the 1024-reserve runs whose 590-629 MiB set the earlier bar](hardware-validation/DEEPSEEK_1214_EXL3_VALIDATION.md);
   [the eight starts at 65536 at 1024 asked, which planned 966-986 MiB](hardware-validation/DEEPSEEK_1214_65K_VALIDATION.md),
   whose §6 explains why that phase left the shipped figure at 32768).
+- **Above 65536: 262144 has been demonstrated on this PC, and stays experimental.** On this one machine - the same
+  pack, these two cards, ROCm 10.1, P2P off - a 261 716-token prompt (99.8 % of the window) was read whole, answered
+  with its needles exact, cached, and a longer prompt refused; DSpark drafting is worth +60 % decode there
+  ([Phase 9B](hardware-validation/PHASE9B_1214_SPECDEC_256K.md)). With `--parallel 2` two conversations of 262 144
+  tokens each ran at once from one start: 6/6 needles across the two contexts, no cross-conversation leakage, the
+  second full context costing 8 MiB of VRAM and nothing measurable in RAM - but each conversation decodes at about
+  half the solo rate (~30 tok/s against ~64), two full prompts filling together took 480 s against 238 s for one,
+  and a conversation that finishes reading while the other still prefills decodes at a trickle (0.58 tok/s measured)
+  ([Phase 9C](hardware-validation/PHASE9C_1214_PARALLEL_256K.md)). None of this moves a default: the setup still
+  offers 32768 and 65536 stays the measured opt-in; nothing here claims anything for another card or reserve.
+- **Optional multi-agent tuning (experimental, off by default, not written by the setup):** with the two conversations
+  above, `DS4_YOCO_CONE=1` together with `MAYA_DS4_READ_ROUNDS=3` raised the tokens a waiting conversation wrote
+  during the other's 24 K read from 11 to 43 (full-window 1.06 tok/s against 0.27), kept the cone's ~7 % shorter tail
+  piece, and cost nothing measurable in prefill, memory or delivery ([Phase 9L-C](hardware-validation/PHASE9L_C_GGUF_HELPER_AND_COMBINED.md)
+  §4). The worst single silence stayed ~10 s. Each key alone is described in [SETTINGS.md](SETTINGS.md); the pair was
+  measured only in this scenario, on this rig.
 - **The §5 tuning block is EXL3's.** `--mmap-experts`, `--ssd-cache` and the engine's own split carry a GGUF pack;
   the `*_EXL3` settings and `EXL3_WMMA` do nothing here, and `KESTREL_DS4_HELPER` / `KESTREL_DS4_HELPER_GB` /
   `KESTREL_DS4_WARM_CAP_GB` are written by the setup for this route by itself.
@@ -158,6 +174,14 @@ Three things differ from the 1017 route, and they are measurements, not taste:
   means naming the placement and the binary as well as the model. `--vram-experts 0.7` is also the supported cure
   when the reserve warning will not go away (7372 MiB free here, no warnings), as is the learned keep-aside file
   the engine writes after a second start.
+
+**Known limitation - the engine-internal `DS4_HELPER_PROMPT` does not work on this route.** It is off by default and
+no supported installer route writes it. On this pack it initializes and runs the warm-up chunk, but its scratch is
+sized by the first chunk the server sees and never grows: every larger prompt chunk then fails with an explicit
+engine error (`DS4_HELPER_PROMPT: chunk size grew past N`) and an empty answer, and the engine's read-progress line
+can still print the failed rows as read. Nothing wrong is ever presented as an answer - the request ends as an error
+with zero generated tokens - but the path is unusable for any real request order, and the two engine defects are filed
+for upstream ([Phase 9L-C](hardware-validation/PHASE9L_C_GGUF_HELPER_AND_COMBINED.md) §3). Do not enable it.
 
 ## 5. The tuned config
 
