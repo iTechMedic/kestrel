@@ -1,0 +1,100 @@
+{
+ "exe": "~/phase8a/kestrel/build-hip/maya-ds4",
+ "args": [
+  "--pack",
+  "~/phase8a/models/DeepSeek-V4.1-Flash-1214-Maya-GGUF/Maya-XS/maya-ds4",
+  "--max-context",
+  "262144",
+  "--tp",
+  "1",
+  "--threads",
+  "on",
+  "--reserve-mib",
+  "3072",
+  "--ablate",
+  "~/phase8a/models/refusal-directions/DeepSeek-V4.1-Flash-1214-refusal-direction.gguf",
+  "--ablate-default",
+  "off",
+  "--parallel",
+  "2",
+  "--dspark",
+  "on"
+ ],
+ "cwd": "~/phase7e/kestrel",
+ "tokenizer": "~/phase7e/models/DeepSeek-V4.1-Flash-1214-Maya-GGUF/Maya-XS/maya-ds4/tokenizer",
+ "backend": "hip",
+ "model_name": "deepseek-v4.1-flash-1214",
+ "gpu": [
+  0,
+  1
+ ],
+ "sampling": {
+  "temperature": 0.6,
+  "top_p": 0.95,
+  "top_k": 20,
+  "min_p": 0.0
+ },
+ "reasoning_effort": "high",
+ "lib_dirs": [
+  "/opt/rocm-10.1/lib"
+ ],
+ "port": 8434,
+ "env": {
+  "DS4_RING_MB": "auto",
+  "DS4_STREAM_PRIO": "0",
+  "MAYA_DS4_HELPER": "1",
+  "MAYA_DS4_HELPER_GB": "98",
+  "MAYA_DS4_WARM_CAP_GB": "14",
+  "MAYA_DS4_FLOW_HELPER": "1",
+  "MAYA_DS4_ROUTE_FUSE": "2",
+  "MAYA_DS4_DECODE_TRIM": "12",
+  "MAYA_DS4_LANE_SPIN_US": "200",
+  "MAYA_VRAM_RESERVE_SETUP_MB": "3072"
+ },
+ "log": "~/phase8a/work/engine-32768.log",
+ "installer": {
+  "family": "deepseek",
+  "models_dir": "~/phase7e/models",
+  "quant": "DeepSeek-V4.1-Flash-1214",
+  "ds4_quant": "1214-maya-xs",
+  "model_dir": "~/phase7e/models/DeepSeek-V4.1-Flash-1214-Maya-GGUF/Maya-XS",
+  "written": "2026-12-18 10:52",
+  "ablate": "loaded",
+  "speed_calibration": {
+   "date": "2026-12-18 10:55",
+   "version": "1.2.19",
+   "dspark_tok_s": 66.36,
+   "no_drafting_tok_s": 41.21,
+   "drafts_accepted": [
+    704,
+    880
+   ],
+   "tokens": [
+    1152,
+    1152
+   ],
+   "kept": "dspark",
+   "kinds": {
+    "chat": [
+     39.97,
+     47.73
+    ],
+    "code": [
+     41.75,
+     79.15
+    ],
+    "tools": [
+     41.96,
+     86.02
+    ]
+   }
+  },
+  "note": "Phase 8A bench config, derived from the 7E-2 accepted 3072 config; what differs is exe, --pack, --ablate (all into ~/phase8a), --max-context, port and log"
+ },
+ "ablate": {
+  "file": "~/phase7e/models/refusal-directions/DeepSeek-V4.1-Flash-1214-refusal-direction.gguf",
+  "model": "DeepSeek-V4.1-Flash-1214",
+  "fitted_on": "Ref-FP"
+ },
+ "note": "Phase 9C: the Phase 9B 256K arm (cfg-9b-256k-specA.json) with `--parallel 2` added and port 8434; nothing else changed (context, --tp, --threads, --reserve-mib 3072, --ablate, --dspark on, env all preserved)"
+}
