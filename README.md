@@ -7,18 +7,18 @@ Hy4-Flash (220 B) and Inkling-2-Mini (26 B) on your own GPUs</b><br>
 private and fast · NVIDIA and AMD · Linux and Windows · chat, pictures, OpenAI- and Anthropic-compatible API ·
 several requests at once</p>
 
-Models this size usually need a datacenter. Kestrel runs them on the hardware you already have. Each model has an
-engine built for it: it keeps the experts your conversation uses most on the GPU, the next ones in RAM and the rest on
-your NVMe SSD, and moves them as you chat. It measures your GPUs, CPU, RAM and SSD and tunes itself to them. Nothing
-leaves your machine.
+Kestrel runs language models locally. It uses your GPUs, system RAM and NVMe storage to fit the model.
+Inference runs on your PC. Setup downloads dependencies and model files, and the dashboard checks GitHub for updates.
 
 Kestrel is a fork of [Project Maya](https://github.com/mw00/project-maya) by Peasant Smith
 ([credits](#credits-and-license)). It follows Project Maya's releases and adds its own look, its own releases and
 updater, and engine work for AMD GPUs - DeepSeek-V4.1-Flash on a Radeon card with a Ryzen AI Max's Radeon 8060S as a
 helper GPU, at contexts up to 256K. What each release changes: [releases](https://github.com/iTechMedic/kestrel/releases).
 
-- **Fast at long contexts:** a 250K-token prompt read at 1,477 tokens/s and answered at about 50 tokens/s on a Radeon AI PRO
-  R9700 with a Radeon 8060S helper ([how it was measured](#how-fast-is-it)).
+- **DeepSeek 1214 on AMD:** In a [long-context test](docs/hardware-validation/PHASE9B_1214_SPECDEC_256K.md),
+  Maya-XS GGUF processed a 261,716-token prompt at 1,102 tokens/s and generated 62 tokens/s on a Radeon AI PRO
+  R9700 with a Radeon 8060S helper under ROCm 10.1. This was an experimental run. Setup defaults to 32,768 tokens
+  on that configuration.
 - **Plugs into your tools:** OpenAI- and Anthropic-compatible API with tool calls, ready for coding agents.
 - **Several requests at once:** up to 8 answered together with GLM-5.3-Flash, DeepSeek-V4.1-Flash and
   MiniMax-M3.1-Flash - for agents that run several sessions, or several people on one PC.
@@ -32,18 +32,59 @@ lists the paths.
 
 ## Quick start
 
+**New to Kestrel?** Check [GPU, software and disk requirements](#what-you-need) before downloading a model.
+Install Git and Python 3.10 or newer. The hardware check below runs before the model download.
+Use the `development` branch for Kestrel's release line. For an exact release, use the tag from
+[GitHub Releases](https://github.com/iTechMedic/kestrel/releases) in place of `development`.
+
+### Linux
+
 ```sh
-git clone -b development https://github.com/iTechMedic/kestrel.git && cd kestrel
-./kestrel.sh
+git clone --branch development https://github.com/iTechMedic/kestrel.git
+cd kestrel
+./kestrel.sh --check
 ```
 
-Kestrel's releases are published on the `development` branch, so the clone names it. A plain `git clone` follows the
-repository's default branch instead, which trails the release line by hundreds of commits and will not know the models
-listed here: if `./kestrel.sh --version` names a build older than the latest [CHANGELOG](CHANGELOG.md) entry, run
-`git fetch origin && git checkout development`.
+Resolve any missing requirements, then run `./kestrel.sh` to choose a model and start setup.
+For AMD, see the [Kestrel Linux guide](docs/KESTREL_LINUX_AMD.md).
 
-The first run asks which model you want, downloads it, builds everything once and **starts the model**. Then open
-`http://127.0.0.1:8080`. Windows: `START-KESTREL.bat` instead of `./kestrel.sh`. More in [Install](#install).
+### Windows
+
+Install the [Windows prerequisites](docs/WINDOWS.md) first. Open a new PowerShell window and run
+
+```powershell
+git clone --branch development https://github.com/iTechMedic/kestrel.git
+cd kestrel
+.\START-KESTREL.bat --check
+```
+
+Once the check passes, run `.\START-KESTREL.bat` to choose a model and start setup.
+
+### First launch
+
+Setup asks before downloading the model and builds the engine. When the server is ready, open
+[the local dashboard](http://127.0.0.1:8080). Keep the terminal open. Press Ctrl+C to stop Kestrel.
+To start again, run the same launcher from the `kestrel` folder.
+
+For **DeepSeek-V4.1-Flash-1214**, choose **Maya-XS GGUF** (`deepseek-1214-maya-xs`, about 283 GB to download).
+The 1214 EXL3 option is deferred. Start with the suggested context size. See the
+[0.3.0 release notes](docs/RELEASE-NOTES-0.3.0.md) for long-context results and limitations.
+
+### Already cloned Kestrel?
+
+Check `git branch --show-current` and read `KESTREL_VERSION` (`cat KESTREL_VERSION` on Linux or
+`Get-Content KESTREL_VERSION` in PowerShell). `VERSION` tracks the underlying Project Maya build.
+If you have an older clone on `kestrel`, stop the server and run `git status`. Save any local changes first.
+For a clean clone with no local commits and `origin` pointing to iTechMedic/kestrel, run
+
+```sh
+git fetch origin
+git switch development
+git pull --ff-only origin development
+```
+
+If Git reports conflicting files or diverging history, stop and review your local changes.
+For updates to a tagged installation, use **Settings › About and updates** in the dashboard.
 
 More documentation: [docs/README.md](docs/README.md), Project Maya's own docs, which apply to Kestrel too. Where they
 name Project Maya's start, run `./kestrel.sh` (Windows: `START-KESTREL.bat`), and a setting they spell with the `MAYA_`
@@ -116,6 +157,8 @@ More on each model's card on [Hugging Face](https://huggingface.co/peasantsmith)
 is checked against the engine before it - the same prompts, compared token by token - before it ships.
 
 ## How fast is it?
+
+### DeepSeek 1017 · EXL3 2.25 bpw (historical benchmark)
 
 Kestrel's own measurements. Measured 2026-11-25 (Project Maya v1.1.81's code) on one PC: a Radeon AI PRO R9700
 (32 GB, over OCuLink) with a Ryzen AI MAX+ 395's Radeon 8060S as the helper GPU (128 GB of unified memory), Linux with
@@ -267,7 +310,7 @@ long prompts at full depth, with most of the model read from RAM and the SSD.
 | | |
 | --- | --- |
 | **GPU** | NVIDIA, compute capability 7.0 or newer (V100, RTX 20 and newer): one, or up to 16 that share the model. More VRAM is faster. Pascal (Tesla P40 / P100, GTX 10) is experimental, not validated yet. **AMD:** RX 7900 XT / XTX, Radeon AI PRO R9700 / RX 9070, Strix Halo and Gorgon Halo (Radeon 8060S / 8065S); RX 9060 XT, RX 6700 XT, RX 6800 / 6900 and Radeon PRO V620 / W6800 not validated yet; GLM-5.3-Flash and DeepSeek-V4.1-Flash (1214 and 1017) read pictures there too - [the AMD guide](docs/AMD_MAYA.md) |
-| **RAM** | 32 GB runs it. More RAM keeps more experts close and is faster |
+| **RAM** | Memory needs vary by model and context. Check the [model table](#the-models) before downloading. |
 | **Disk** | **A fast NVMe SSD** with room for the model (~75 GB for GLM-5.3-Flash · Maya-XS, ~100 GB for GLM-5.3-Flash · Maya-S, ~160 GB for GLM-5.3-Flash · Maya-L, ~283 GB for DeepSeek V4.1 1214 · Maya-XS, ~350 GB for DeepSeek V4.1 1017 · Maya-S, ~470 GB for unsloth's Q8 GGUF of 1017, ~95 GB for MiniMax M3.1 · Maya-XS, ~110 GB for Hy4-Flash · Maya-XS, ~200 GB for MiniMax-M3.1-Flash's EXL3 quant, ~20 GB for Inkling-2-Mini; DeepSeek's figures already include its drafter and picture encoder). Not a hard disk |
 | **System** | Linux (x86-64; a CPU with AVX2 is best), the NVIDIA driver, CUDA 12.x (CUDA 13 works for RTX 20 and newer, not for the V100 or Pascal), g++, Python 3.10+. Windows 10/11: [docs/WINDOWS.md](docs/WINDOWS.md). Not WSL2. AMD: system ROCm 7 or newer (the reference PCs run 7.x and 10.1) |
 
@@ -275,7 +318,7 @@ The setup checks all of this, prints the exact command for anything missing, and
 
 ## Install
 
-Run the two commands in [Quick start](#quick-start) and answer a few questions (Enter takes the recommended choice).
+Follow [Quick start](#quick-start) for your operating system and answer a few questions (Enter takes the recommended choice).
 The setup shows every download before it starts it, builds everything once (20-40 minutes plus the download) and
 **starts the model**. Then open `http://127.0.0.1:8080`. Ctrl+C stops it, and `./kestrel.sh` starts it again right
 away.
@@ -292,7 +335,7 @@ else (a tuned copy, for example), name the one to start:
 `--bench` and `--report` take `--config` the same way. The dashboard's Models page switches between the installed
 models too.
 
-**A complete example config:** the reference PC's tuned DeepSeek config is in
+**DeepSeek 1017 only.** The reference PC's tuned EXL3 2.25 bpw config is in
 [examples/kestrel-ds4-r9700-8060s.json](examples/kestrel-ds4-r9700-8060s.json).
 [examples/README.md](examples/README.md) shows how to use it as a template for your own PC.
 
@@ -304,7 +347,7 @@ models too.
   you run it, please say how it went in an issue.
 - **Intel Arc:** not supported by Kestrel's engine for its own models; DeepSeek-V4.1-Flash-1214 · Maya-XS and
   GLM-5.3-Flash · Maya-XS run there as experiments - [docs/INTEL_ARC.md](docs/INTEL_ARC.md).
-- **Updating:** the page's **Settings › About and updates** (Kestrel's releases), or `git pull` then `./kestrel.sh`.
+- **Updating:** the page's **Settings › About and updates** (Kestrel's releases), or, on the `development` branch, stop the server, run `git pull --ff-only` and restart your launcher.
   The model isn't downloaded again.
 - **Model files downloaded another way** (a download manager, another PC, a Hugging Face cache):
   `./kestrel.sh --import-model FOLDER` finds the model's files in FOLDER by size and checksum, whatever they are called,
