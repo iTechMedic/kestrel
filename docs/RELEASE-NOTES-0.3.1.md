@@ -46,9 +46,10 @@ the reasoning-budget behaviour of 0.3.0 are unchanged except where listed.
 - **ROCm 10.1 is the native-validated target**: the 0.3.1 candidate was built and re-ran the 0.3.0
   functional gauntlet on native ROCm 10.1 (HIP 7.16) on the Radeon AI PRO R9700 (gfx1201) + Radeon
   8060S (gfx1151) layout.
-- **ROCm 10.2 is container-validated**: the same candidate builds and passes the same smoke inside
-  the validated ROCm 10.2 dev container (HIP 7.17, nested library layout). **Bare-metal native
-  ROCm 10.2 remains unverified** — no claim is made for it.
+- **ROCm 10.2 was container-validated at tagging**: the same candidate builds and passes the same
+  smoke inside the validated ROCm 10.2 dev container (HIP 7.17, nested library layout). Bare-metal
+  native ROCm 10.2 was **unverified when this release was tagged** — what has been validated since is
+  in the addendum at the end of these notes, including what is still not claimed.
 - **256K context (experimental)**: the long-context measurement was taken in the **ROCm 10.2
   container** with the context configured to 262144 tokens — a 36 932-token prompt read at ~1260
   tok/s prefill, short decode, clean shutdown, zero GPU errors. That run loaded a 262144-token
@@ -60,3 +61,31 @@ the reasoning-budget behaviour of 0.3.0 are unchanged except where listed.
 
 1214 **EXL3 remains deferred** (offered nowhere; existing local rows keep working). No new models,
 quantizations or scheduler changes. Long-context guidance and the reserve warnings are as in 0.3.0.
+
+## Addendum (2026-12-21, after tagging) — native ROCm 10.2 validated
+
+The ROCm status above is what had been verified when 0.3.1 was tagged, and is kept as written. Since
+then, 0.3.1 was installed in production on the reference rig and moved from ROCm 10.1 to **native
+ROCm 10.2**, validated on the Radeon AI PRO R9700 (`gfx1201`) + Radeon 8060S (`gfx1151`) layout with
+DeepSeek-V4.1-Flash-1214 Maya-XS at a 262 144-token context and DSpark drafting on:
+[compatibility record](hardware-validation/PHASE12_ROCM_102_PRODUCTION.md).
+
+- **ROCm 10.1 stays supported and validated** and is the tested fallback; the ROCm 10.2 **container**
+  path stays validated. Native ROCm 10.2 is now Kestrel's primary DeepSeek development and testing
+  target.
+- The native 10.2 validated here is an **isolated, user-owned TheRock 10.2.0 user-space tree**
+  selected per model config. It is not AMD's packaged install: no package, driver, kernel, firmware or
+  system ROCm installation was changed, and most engines on the rig still run on ROCm 10.1. **Other
+  native ROCm 10.2 distributions and other GPU combinations remain unverified.**
+- Matched short runs on one model, config and prompt set — **individual smoke measurements, one
+  prefill and one decode per arm, not a benchmark and not a claimed performance gain** (the run-to-run
+  spread of the same build is larger than the differences below; the reading is "no regression"):
+
+| Configuration | Prefill-1k (tok/s) | Decode-256 (tok/s) |
+| --- | ---: | ---: |
+| Kestrel 0.3.0 / ROCm 10.1 | 89.3 | 49.6 |
+| Kestrel 0.3.1 / ROCm 10.1 | 88.4 | 50.6 |
+| Kestrel 0.3.1 / ROCm 10.2 | 89.9 | 53.7 |
+
+- **256K context stays experimental**, with the same caveat as above: the long-context runs show the
+  configured context loading and answering, not a full 256K ingest.

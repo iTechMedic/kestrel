@@ -14,7 +14,7 @@ Kingston NVMe drive): those steps say so. Change one thing at a time and measure
 | Main GPU | AMD Radeon AI PRO R9700, 32 GB (`gfx1201`), in an OCuLink dock (PCIe 4.0 x4), stock 300 W |
 | Helper GPU and CPU | AMD Ryzen AI MAX+ 395 with its Radeon 8060S (`gfx1151`), 128 GB of unified memory |
 | Disk | an NVMe SSD; the model takes 353 GB (the EXL3 files, the Engram tables and the pack) |
-| System | Fedora 45 Server, kernel 7.3, ROCm 10.1 |
+| System | Fedora 45 Server, kernel 7.3, ROCm 10.1 (the DeepSeek route here has run native ROCm 10.2 since 2026-12-21 - see [Which ROCm](#which-rocm)) |
 | Model | DeepSeek-V4.1-Flash-1017, [turboderp's EXL3 quant at 2.25 bits](https://huggingface.co/turboderp/DeepSeek-V4.1-Flash-1017-exl3/tree/2.25bpw) |
 
 The R9700 holds the attention, the shared layers and the most-used experts. The 8060S is a **helper**: about 100 GB
@@ -23,6 +23,31 @@ them over the PCIe link. The rest are read from the SSD as prompts need them.
 
 Other AMD setups (an RX 7900 XTX, two cards, a Strix Halo alone) work with the same steps; the numbers will differ.
 [The AMD guide](AMD_MAYA.md) covers every supported AMD GPU.
+
+### Which ROCm
+
+| ROCm | Status on this layout |
+| --- | --- |
+| 10.1, native | **supported and validated** - the install this guide's settings were written against, and the tested fallback |
+| 10.2, native | **validated** since 2026-12-21 for the DeepSeek 1214 Maya-XS route on these two cards, from an isolated, user-owned TheRock 10.2.0 user-space tree ([compatibility record](hardware-validation/PHASE12_ROCM_102_PRODUCTION.md)); the rig's primary DeepSeek development and testing target |
+| 10.2, container | **validated** in the Kestrel ROCm 10.2 dev container |
+| any other native 10.2 install | **unverified** - another distribution, another package layout, another GPU pairing |
+
+Three things matter for a 10.2 install on a machine that also runs 10.1:
+
+- **It is chosen per model, never system-wide.** Each config's `lib_dirs` becomes that engine's
+  `LD_LIBRARY_PATH`; there is no `/opt/rocm` symlink and no `ld.so.conf.d` entry. Moving one model to
+  10.2 leaves the others on whatever they ran before (on the reference rig the DeepSeek route runs
+  10.2, the GLM / Hy4 / Ling / MiniMax / Qwen4 configs still run 10.1, and one config still runs the
+  distribution's own ROCm). Never assume two engines share a ROCm.
+- **Build out of tree with that tree's own compiler and headers ahead of the distribution's:**
+  `-DCMAKE_HIP_COMPILER=<tree>/lib/llvm/bin/clang++ -DCMAKE_PREFIX_PATH=<tree>` and
+  `"-DCMAKE_HIP_FLAGS=-isystem <tree>/include"`, with the same feature flags and the same
+  `gfx1151;gfx1201` architecture set as the 10.1 build. A ROCm prefix that picks up the
+  distribution's `/usr/include/hip` headers is the usual way to get a build that will not start.
+- **Check what the running engine actually mapped** (`/proc/<pid>/maps`) before trusting any
+  measurement: several `libamdhip64.so.7` providers can coexist on one host, and only that says which
+  one a given engine loaded.
 
 ## 2. BIOS
 
