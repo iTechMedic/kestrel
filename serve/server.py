@@ -5246,8 +5246,8 @@ class Service:
         close count toward that limit (</think>: 1; Inkling 2's segment end, message opening and text segment: 3).  A
         limit of THINK_TINY_LIMIT or less lowers the budget (a side request such as a title must still get an answer:
         a reserve is kept for it); a larger one is the client's cap on the whole output and leaves it unless
-        `reserve_answer` is set (Qwen4: keeps a quarter of `max_new`, 512..8192 tokens, so a client's `max_tokens` at
-        or below the thinking budget still closes the thinking and leaves room for the answer) or
+        `reserve_answer` is set (Qwen4 and DeepSeek: keeps a quarter of `max_new`, 512..8192 tokens, so a client's
+        `max_tokens` at or below the thinking budget still closes the thinking and leaves room for the answer) or
         MAYA_GLM_ANSWER_RESERVE is on.  Otherwise `soft` is the budget at which the reasoning is closed at its next
         sentence or line end, and `budget` the hard one THINK_GRACE tokens later (at most half the room the limit
         leaves after it; no room: no soft, #613)."""
@@ -5913,10 +5913,15 @@ class Service:
                     think_budget = min(top, max(think_budget, int(max_new) - THINK_LONG_RESERVE))
                 soft = None                             # (the budget closed at a sentence's or line's end: _sliced)
                 if budgeted:
-                    # Inkling: the forced close is its segment's end, the next message's opening and the text segment
+                    # Inkling: the forced close is its segment's end, the next message's opening and the text segment.
+                    # Qwen4 and DeepSeek keep the answer's reserve (a client's max_tokens at or below the thinking
+                    # budget used to let the reasoning consume the whole capped output and end with no answer -
+                    # the observed 32768/32768 burn; the reserve is a quarter of max_new, 512..8192, and the
+                    # forced close and THINK_GRACE still come off what is left, so the answer keeps the rest)
                     think_budget, soft = self.lowered_think_budget(
                         think_budget, max_new, len(self.think_close_ids) + 1 if ink_think else 1,
-                        reserve_answer=bool(getattr(self.template, "qwen4", False)))
+                        reserve_answer=bool(getattr(self.template, "qwen4", False)) or
+                        bool(getattr(self.template, "deepseek", False)))
                 if ink_think:
                     # (the engine closes the segment in its decode, GEN's think_*: StrataEngine.sampling_keys; the
                     #  forced tokens are the segment's end and the next message's opening, then its pick among `after`:
