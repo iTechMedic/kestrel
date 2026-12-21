@@ -420,10 +420,121 @@ BLOCK_HEAT = 0.15       # each blocked attempt in one answer after the first: th
 BLOCK_HEAT_MAX = 1.5    # ... up to this (off its track: the same call again and again is the model's surest path)
 
 
+# What a call the model keeps making was, as far as this request can tell.  REPEATED and ERRORED are calls a tool
+# answered; UNAVAILABLE and MALFORMED are calls no tool of this request can have carried out, and no wording about
+# them may speak of a run.  The only evidence used is the request's own tool definitions and the call's own name:
+# what a tool printed is never read for it (the output of a grep, a build log or a test run that says "not found"
+# is the output of a tool that ran).
+REPEATED, ERRORED, UNAVAILABLE, MALFORMED = "repeated", "errored", "unavailable", "malformed"
+
+TOOL_LIST_MAX = 24      # the most names a note spells out of the request's tool list; the rest are counted
+REJECT_KEEP = 2         # collapse(): copies of a turned-away call it leaves in the prompt, so the failure stays visible
+
+
 class ToolRepeat(NamedTuple):
-    """The last tool call of a conversation that keeps coming back: `name`, `times` among the last TOOL_WINDOW."""
+    """The last tool call of a conversation that keeps coming back: `name`, `times` among the last TOOL_WINDOW.
+
+    `kind` (call_kind) says what it was - a call a tool answered and repeated (REPEATED), one a tool answered with
+    an error it marked as one (ERRORED), one for a name this request does not offer (UNAVAILABLE) or one with no
+    usable name at all (MALFORMED).  `available` is the request's own tool names, which the wording for the last
+    two lists: a model turned away for a name needs the names that do work, or it invents more names."""
     name: str
     times: int
+    kind: str = REPEATED
+    available: tuple = ()
+
+
+def tool_names(tools) -> tuple | None:
+    """The tool names this request's definitions offer the model, in the order it offered them, duplicates left out;
+    None when it offers no tools (no tools, or tool_choice "none": then nothing can be settled about a name, and
+    nothing is claimed about one).
+
+    These are the names a note lists, so they are the names the request itself used - a namespaced tool is shown
+    as the template shows it, never as a name the server made up.  offers() is what matches a call to them."""
+    if not tools:
+        return None
+    out, seen = [], set()
+    for tool in tools:
+        fn = tool.get("function") if isinstance(tool, dict) and isinstance(tool.get("function"), dict) else tool
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if not isinstance(name, str) or not name.strip() or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+    return tuple(out) or None
+
+
+def offers(available, name) -> bool:
+    """Does the request offer `name`?  Its own spelling, or a namespaced definition's bare part: a call to a tool
+    declared as "weather::get" comes back as "get" with the namespace beside it (ToolCall.to_openai), and the
+    template messages carry what the client sent.  Read as only the qualified spelling, a namespaced tool would be
+    reported to the model as one it does not have."""
+    if available is None or not isinstance(name, str):
+        return False
+    name = name.strip()
+    if not name:
+        return False
+    return any(name == d or name == d.rsplit("::", 1)[-1] or name.rsplit("::", 1)[-1] == d.rsplit("::", 1)[-1]
+               for d in available)
+
+
+def call_kind(name, result, available) -> str:
+    """What a call for `name` was, given the request's tool names `available` (None: it declares none) and the
+    template message holding its result, `result`.  See the kinds above.
+
+    A name the request does not offer is UNAVAILABLE whether or not the client's answer reads like a refusal: "no
+    tool of this request is called X" is true either way and rests on the definitions alone.  A name it does offer
+    is ERRORED only where the client said so in the field it puts that (Anthropic's tool_result is_error, or a tool
+    message carrying one): a tool's text is never read for it."""
+    if not (isinstance(name, str) and name.strip()):
+        return MALFORMED
+    if available is not None and not offers(available, name):
+        return UNAVAILABLE
+    if isinstance(result, dict) and (result.get("is_error") is True or result.get("isError") is True):
+        return ERRORED
+    return REPEATED
+
+
+def tool_list(available) -> str:
+    """The request's tool names as one line for a note: its own order and its own spellings, the first
+    TOOL_LIST_MAX of them and the rest counted.  "" when the request declares no tools."""
+    if not available:
+        return ""
+    names = [n for n in available if isinstance(n, str) and n.strip()]
+    if len(names) > TOOL_LIST_MAX:
+        return ", ".join(names[:TOOL_LIST_MAX]) + f" (+{len(names) - TOOL_LIST_MAX} more)"
+    return ", ".join(names)
+
+
+def _answered_calls(messages: list[dict]) -> list[tuple]:
+    """The calls the request's trailing tool results answer, in order, as (name, the message holding its result):
+    those results answer the last calls of the last assistant turn.  [] when the request does not end with a tool
+    result (a model that has something else to read than its own calls' results needs no note about these)."""
+    if not messages or messages[-1].get("role") != "tool":
+        return []
+    i = len(messages)
+    while i > 0 and messages[i - 1].get("role") == "tool":
+        i -= 1
+    tail = messages[i:]
+    for j in range(i - 1, -1, -1):
+        if messages[j].get("role") == "assistant":
+            calls = [((c.get("function") or c)).get("name") for c in messages[j].get("tool_calls") or []]
+            if len(calls) < len(tail):           # more results than the turn's calls: a history this request did not
+                return []                        # write as it is - nothing can be paired with what it answered
+            return [(calls[len(calls) - len(tail) + k], tail[k]) for k in range(len(tail))]
+    return []
+
+
+def unavailable_tools(messages: list[dict], available) -> list[str]:
+    """The names, in the order asked for and without repeats, of the calls the request's last results answer that no
+    tool of this request covers ([] when it declares none, or none of them is one)."""
+    if available is None:
+        return []
+    out = []
+    for name, result in _answered_calls(messages):
+        if call_kind(name, result, available) in (UNAVAILABLE, MALFORMED) and name not in out:
+            out.append(name)
+    return out
 
 
 def _same(v) -> str:
@@ -637,12 +748,16 @@ def _batch(rounds: list[list[tuple]]) -> list[tuple[tuple, int]]:
     return stuck
 
 
-def tool_repeat(messages: list[dict]) -> ToolRepeat | None:
+def tool_repeat(messages: list[dict], available=None) -> ToolRepeat | None:
     """The template messages (frontend.openai_to_messages / anthropic_to_messages) of a request that ends with tool
     results: is the last call one the model made TOOL_REPS times among its last TOOL_WINDOW since the user's last
     message, with the same arguments, and got the same result each time (_times) - or part of a repeated multi-call
     batch across consecutive assistant turns (_batch)?  A command run again after an edit gives another result, a
-    poll that finally changes another one too: neither counts."""
+    poll that finally changes another one too: neither counts.
+
+    `available` (loop_guard.tool_names of the request's tools) says what that call was - see ToolRepeat.kind.  It
+    changes no counting and no threshold, only the wording the note that follows gets: a call for a name the
+    request does not offer is never described as one that ran."""
     if not messages or messages[-1].get("role") != "tool":
         return None
     calls, rounds = _tool_history(messages)
@@ -657,14 +772,20 @@ def tool_repeat(messages: list[dict]) -> ToolRepeat | None:
         best_key, best_times = max(reversed(batch), key=lambda item: item[1])
         if rep is None or best_times > rep.times:
             rep = ToolRepeat(str(best_key[0]), best_times)
+    if rep is not None and available is not None:      # what it was, from the request's own tool definitions
+        answered = dict(_answered_calls(messages))
+        rep = rep._replace(kind=call_kind(rep.name, answered.get(rep.name), available), available=available)
     return rep
 
 
-def tool_blocked(messages: list[dict]) -> dict[tuple[str, str], ToolRepeat]:
+def tool_blocked(messages: list[dict], available=None) -> dict[tuple[str, str], ToolRepeat]:
     """The calls this request's answer may not make again, by (name, args_key(arguments)): each made TOOL_BLOCK times
     among the last TOOL_WINDOW since the user's last message with the same arguments and result (_times), or stuck in
     a repeated multi-call batch (_batch) - the notes after TOOL_REPS of them did not stop it.  The model may still
-    run anything else, these too with other arguments."""
+    run anything else, these too with other arguments.
+
+    `available` marks the ones no tool of this request covers, so their block wording speaks of a name that has
+    never run rather than of runs it never had."""
     calls, rounds = _tool_history(messages)
     window = calls[-TOOL_WINDOW:]
     out = {}
@@ -680,15 +801,28 @@ def tool_blocked(messages: list[dict]) -> dict[tuple[str, str], ToolRepeat]:
     for key, t in _batch(rounds):
         if t >= TOOL_BLOCK and t > out.get(key, ToolRepeat("", 0)).times:
             out[key] = ToolRepeat(str(key[0]), t)
-    return {(str(k[0]), k[1]): v for k, v in out.items()}
+    if available is None:
+        return {(str(k[0]), k[1]): v for k, v in out.items()}
+    answered = dict(_answered_calls(messages))
+    return {(str(k[0]), k[1]): v._replace(kind=call_kind(v.name, answered.get(v.name), available),
+                                          available=available) for k, v in out.items()}
 
 
 def blocked_note(blocked: dict) -> str:
-    """The message after a user's "continue" when calls are blocked: which ones, before the model writes them."""
-    names = "; ".join(f"`{k[0]}` {_short(k[1])} ({v.times} runs, the same result)" for k, v in blocked.items())
-    return (f"[The server's loop guard, not the user: these calls are blocked and will not run, they keep giving the "
-            f"same result: {names}. Keep working on the task with something else - another command, another file, "
-            "another part of the problem.]")
+    """The message after a user's "continue" when calls are blocked: which ones, before the model writes them -
+    the ones no tool of the request covers listed as names that have never run, not as repeats, with the names that
+    do (a model told only what it may not call goes on guessing names)."""
+    ran = [f"`{k[0]}` {_short(k[1])} ({v.times} runs, the same result)"
+           for k, v in blocked.items() if v.kind not in (UNAVAILABLE, MALFORMED)]
+    dead = sorted({str(v.name) for v in blocked.values() if v.kind in (UNAVAILABLE, MALFORMED)})
+    tools = next((v.available for v in blocked.values() if v.available), ())
+    said = ("these calls are blocked and will not run, they keep giving the same result: " + "; ".join(ran) if ran
+            else "") + ("; and these name no tool this request offers, so nothing has ever run for them: "
+                        + " and ".join(f"`{n}`" for n in dead) if dead else "")
+    return (f"[The server's loop guard, not the user: {said}."
+            + (f" Available tools: {tool_list(tools)}." if tools else "")
+            + " Keep working on the task with something else - another command, another file, another part of "
+              "the problem.]")
 
 
 def _short(args: str, n: int = 120) -> str:
@@ -696,13 +830,37 @@ def _short(args: str, n: int = 120) -> str:
 
 
 def block_result(rep: ToolRepeat) -> str:
-    """The tool result the server writes for a blocked call (the client never sees the call)."""
+    """The tool result the server writes for a blocked call (the client never sees the call).  A call for a name no
+    tool of the request covers is blocked as the name that never ran, with the names that do; one that named no
+    tool at all as the call that could not be carried out."""
+    if rep.kind == MALFORMED:
+        return (f"[Not run. The server's loop guard blocked this call: it named no tool, so nothing could be run - "
+                f"{rep.times} such calls have been turned away. Available tools: {tool_list(rep.available)}.]")
+    if rep.kind == UNAVAILABLE:
+        return (f"[Not run. The server's loop guard blocked this call: no tool of this request is called "
+                f"`{rep.name}`, so it has never run - you have been turned away for it {rep.times} times. "
+                f"Available tools: {tool_list(rep.available)}.]")
+    if rep.kind == ERRORED:
+        return (f"[Not run. The server's loop guard blocked this call: `{rep.name}` returned the same error "
+                f"{rep.times} times on these same arguments, so the call unchanged was not sent again.]")
     return (f"[Not run. The server's loop guard blocked this call: `{rep.name}` already ran {rep.times} times since "
             "the user's last message with these same arguments, and gave the same result every time.]")
 
 
 def block_note(rep: ToolRepeat) -> str:
     """The message after a blocked call's result: firmer than tool_note, since that one went unheeded."""
+    if rep.kind in (UNAVAILABLE, MALFORMED):
+        return (f"[The server's loop guard, not the user: you have been told {TOOL_NUDGES} times that "
+                + (f"no tool of this request is called `{rep.name}`" if rep.kind == UNAVAILABLE
+                   else "a call has to name a tool")
+                + f", and it is now blocked: neither it nor another spelling of it will run in this answer. "
+                  f"Available tools: {tool_list(rep.available)}. Keep working on the task "
+                "with one of those by its exact registered name, or answer without a tool call.]")
+    if rep.kind == ERRORED:
+        return (f"[The server's loop guard, not the user: you have been told {TOOL_NUDGES} times that `{rep.name}` "
+                f"answers these arguments with the same error, and the call is now blocked: it will not be sent "
+                "again unchanged in this answer. Change something real - other arguments, another command or tool, "
+                "another file - or say what the failure means.]")
     return (f"[The server's loop guard, not the user: you have been told {TOOL_NUDGES} times that `{rep.name}` with "
             "these arguments gives nothing new, and it is now blocked: it will not run again in this answer. Do not "
             "write it again. Keep working on the task, but change something real - other arguments, another command or "
@@ -718,12 +876,27 @@ STEERS = (   # the start of the model's own thinking after a blocked call (block
     "Not that call. Looking at the problem from another side, the next thing to check is",
 )
 
+# The same, for a call that named a name no tool of the request covers: there is no run to reason from, and the
+# names it does have are in front of it (a steer is the model's own first person, so it is written as its words).
+STEERS_UNAVAILABLE = (
+    "The server blocked {named} {args}: no tool of this request has that name, so it has never run and never will. "
+    "The tools I have are {tools}. One of those, by its exact name, or an answer without a call:",
+    "That name is not one of my tools again. Inventing another spelling of it is not a step. From {tools}, the one "
+    "that does this is",
+    "No tool here is called that, blocked for good. Working with what is actually available ({tools}), next I will",
+    "Not that name. From the tools I really have ({tools}), the next thing to check is",
+)
+
 
 def block_steer(rep: ToolRepeat, args: str, tries: int) -> str:
     """The first words of the model's thinking after its `tries`-th blocked attempt in this answer: written for it in
     the prompt (the client never sees them), so it goes on from a step away from the call, not back to it - worded
     differently each time.  The model is never stopped: it goes on until it does something else."""
-    return STEERS[min(tries, len(STEERS)) - 1].format(name=rep.name, times=rep.times, args=_short(args, 160)) + " "
+    steers = STEERS_UNAVAILABLE if rep.kind in (UNAVAILABLE, MALFORMED) else STEERS
+    return steers[min(tries, len(steers)) - 1].format(name=rep.name, times=rep.times, args=_short(args, 160),
+                                                      named=f"`{rep.name}`" if str(rep.name).strip() else "a call "
+                                                      "that named nothing",
+                                                      tools=tool_list(rep.available)) + " "
 
 
 def block_sampling(sampling: dict | None, tries: int) -> dict:
@@ -749,12 +922,82 @@ NOTES = (    # tool_note's wording, one after another: the same words each time 
     "working on the task.]",
 )
 
+# The same for a call no tool of this request covers: never a word about a run, and the names that do exist - the
+# model has to be told what it can call, or it goes on guessing spellings of what it cannot.
+UNAVAILABLE_NOTES = (
+    "[The server's loop guard, not the user: no tool of this request is called `{name}`, so nothing has run for it "
+    "and nothing will while the name stays wrong - {times} calls for it have been turned away. Available tools: "
+    "{tools}. Choose one of these using its exact registered name, or answer without a tool call.]",
+    "[Loop guard (the server, not the user): `{name}` again - it names no tool this request offers, so it has never "
+    "run and its result is a refusal, not output. Another spelling of it will not fare better. The tools you have "
+    "are: {tools}. Use one of those by its exact name, or answer without a call.]",
+    "[Server loop guard, last warning: `{name}` is not one of your tools and has been turned away {times} times. "
+    "One more call for it will be blocked and not run. Available tools: {tools}. Work with one of those, by its "
+    "exact registered name, or answer without a tool call.]",
+)
+
+# The call carried no tool name at all: there is no name to say anything about, only a call that could not run.
+MALFORMED_NOTES = (
+    "[The server's loop guard, not the user: {called} - it named no tool, so nothing could be run, and {times} such "
+    "calls have come back the same way. Write a call for one of the tools this request offers - {tools} - using its "
+    "exact registered name, or answer without a tool call.]",
+    "[Loop guard (the server, not the user): {called} again, naming no tool: nothing ran. The tools this request "
+    "offers are: {tools}. Name one of those exactly, or answer without a call.]",
+    "[Server loop guard, last warning: {called}, {times} times now, and one more will be blocked. The tools you "
+    "have are: {tools}. Use one by its exact registered name, or answer without a tool call.]",
+)
+
+# A tool that exists, answering the same call with an error the client marked as one: it ran, and it failed the
+# same way each time - which is a different thing to tell the model than "nothing new here".
+ERRORED_NOTES = (
+    "[The server's loop guard, not the user: `{name}` has answered {times} calls with these same arguments by the "
+    "same error. It ran each time and failed each time, so the call unchanged will not go through now. Change "
+    "something real - other arguments, another command or tool, another file - or say what the failure means.]",
+    "[Loop guard (the server, not the user): `{name}` errored again on the same arguments - {times} times. The "
+    "error is not going to lift itself: do not send that call unchanged. Take another step on the task instead.]",
+    "[Server loop guard, last warning: `{name}` has returned that same error {times} times. One more identical "
+    "call will be blocked and not run. Act on what the error says instead of sending it again.]",
+)
+
+NOTES_BY_KIND = {UNAVAILABLE: UNAVAILABLE_NOTES, MALFORMED: MALFORMED_NOTES, ERRORED: ERRORED_NOTES}
+
+
+def called(rep: ToolRepeat) -> str:
+    """How a note refers to the repeated call: its name in backquotes, or, when it had none, the call."""
+    return f"`{rep.name}`" if str(rep.name).strip() else "one of your tool calls"
+
+
+def unavailable_note(names: list[str], available, times: int = 1) -> str:
+    """The guidance for a model that has just been turned away for a name no tool of this request covers: the name,
+    that nothing ran (not that a tool said something), and the names that do work.  `times` > TOOL_REPS is the same
+    call come back again - the escalating UNAVAILABLE_NOTES, which say what a further identical call costs.
+
+    One message per request, and only while the results it must answer are these: the moment it works with a tool
+    it has, the note is gone, so a thrash cannot pile up copies of an instruction it has already been given."""
+    if times > TOOL_REPS:
+        return UNAVAILABLE_NOTES[min(times - TOOL_REPS - 1, len(UNAVAILABLE_NOTES) - 1)].format(
+            name=names[0], times=times, tools=tool_list(available))
+    asked = "; ".join(f"`{n}` is not one of the tools this request offers" if str(n).strip()
+                      else "a tool call that names no tool cannot be carried out" for n in names[:3])
+    if len(names) > 3:
+        asked += "; the same for the other names you have asked for"
+    return (f"[The server, not the user: {asked}, so nothing ran when you asked for it and nothing will while the "
+            f"name stays wrong. Available tools: {tool_list(available)}. Choose one of these using its exact "
+            "registered name, or answer without a tool call.]")
+
 
 def tool_note(rep: ToolRepeat) -> str:
     """The message after the repeated call's result: plain words, as a user would write them, said to be the
-    server's - worded differently each time (NOTES, by how many runs; the last says a block comes next)."""
-    k = min(max(rep.times - TOOL_REPS, 0), len(NOTES) - 1)
-    return NOTES[k].format(name=rep.name, times=rep.times)
+    server's - worded differently each time (NOTES, by how many runs; the last says a block comes next).
+
+    A call no tool of the request covers gets UNAVAILABLE_NOTES (MALFORMED_NOTES when it named nothing), and one a
+    tool answered with an error it marked as one gets ERRORED_NOTES.  NOTES says `{name}` has now run N times and
+    given this same result, and a model turned away for a name it invented reads that as proof the tool exists -
+    which is what kept the Phase 13C run thrashing through namespace spellings of `execute_command` for 24 calls
+    (validation/phase13c-matched, phase13d-tool-calling: its own words, "Says server's loop guard says it ran")."""
+    notes = NOTES_BY_KIND.get(rep.kind, NOTES)
+    k = min(max(rep.times - TOOL_REPS, 0), len(notes) - 1)
+    return notes[k].format(name=rep.name, called=called(rep), times=rep.times, tools=tool_list(rep.available))
 
 
 # ------------------------------------------------------------------------------------------------ what it already wrote
@@ -882,7 +1125,7 @@ def _conv_over(messages: list[dict], limit: int) -> bool:
     return n > limit
 
 
-def collapse(messages: list[dict]) -> Collapse | None:
+def collapse(messages: list[dict], available=None) -> Collapse | None:
     """The prompt of a conversation that carries a loop (echoes()) without what the model already wrote: a paragraph
     of its reasoning or text that it wrote before (an earlier message, or earlier in the same one) is left out, and
     a round whose calls and results all repeat earlier ones (or the round just before, but for numbers and garbled
@@ -890,7 +1133,14 @@ def collapse(messages: list[dict]) -> Collapse | None:
     model sees is then what it found, once - not dozens of copies of the same thoughts to go on from (GLM-5.3 had
     "Hmm - hold on: I realize something important." 543 times in an 88K prompt, 89% of its own text repeats).  Each
     message depends only on the ones before it, so the next request's prompt starts the same.  None: no loop,
-    nothing to leave out, or a conversation above COLLAPSE_MAX_CHARS (whose prompt must not change, #702)."""
+    nothing to leave out, or a conversation above COLLAPSE_MAX_CHARS (whose prompt must not change, #702).
+
+    `available` (loop_guard.tool_names of the request's tools) keeps the rounds whose every call named a tool this
+    request does not offer: REJECT_KEEP copies of one stay in the prompt.  Those rounds are not the model's own
+    thoughts repeated - they are the evidence that the name fails, and a model that cannot see itself being turned
+    away tries the name again (Phase 13D: collapse took out up to 8 of NemoChonk's rejected-call rounds while the
+    note over it claimed the tool had run).  Two copies, counted from the start of the conversation, so which ones
+    stay still depends on nothing after them and the prompt's prefix is unchanged."""
     if not echoes(messages):
         return None
     try:
@@ -900,6 +1150,7 @@ def collapse(messages: list[dict]) -> Collapse | None:
     if limit and (_conv_over(messages, limit) if MEMO else conv_chars(messages) > limit):
         return None          # a long conversation keeps its prompt whole: the engine's cache stays valid (#702)
     out, seen, made, paras, rounds, i, last = [], set(), set(), 0, 0, 0, None
+    turned = Counter()                       # kept copies of each turned-away round (REJECT_KEEP, when available)
     while i < len(messages):
         m = messages[i]
         if m.get("role") != "assistant":
@@ -922,6 +1173,12 @@ def collapse(messages: list[dict]) -> Collapse | None:
         keys, j = _round_keys(messages, i)
         gists = [k[:2] + (_gist(k[2]),) for k in keys]
         again = all(k in made for k in keys) or gists == last and "sleep" not in str(keys)
+        # a round of nothing but calls no tool of this request covers: its repeats are the failure being made again,
+        # not the model re-writing itself, so REJECT_KEEP of them stay visible
+        dead = available is not None and keys and all(call_kind(k[0], None, available) in (UNAVAILABLE, MALFORMED)
+                                                       for k in keys)
+        if dead:
+            again = turned[tuple(keys)] >= REJECT_KEEP
         if keys and len(keys) == len(m.get("tool_calls") or []) and again:
             # a round that repeats: the call and its result go, and the thinking around them (the loop's own
             # talk); text the model wrote to the user, if new, stays
@@ -931,6 +1188,8 @@ def collapse(messages: list[dict]) -> Collapse | None:
             i = j
             continue
         made.update(keys)
+        if dead:
+            turned[tuple(keys)] += 1
         if keys:
             last = gists
         if _text(m.get("content")).strip() or (m.get("reasoning_content") or "").strip() or m.get("tool_calls"):

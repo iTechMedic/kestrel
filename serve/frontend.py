@@ -868,6 +868,11 @@ def openai_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = False,
             out["tool_call_id"] = m["tool_call_id"]                             # (Inkling 2 names a result by it)
         if inkling and role == "tool" and m.get("name"):   # Inkling 2 writes the tool's name in a result's header
             out["name"] = m["name"]
+        if role == "tool" and (m.get("is_error") is True or m.get("isError") is True):
+            # the client's own word that this result is a failure, kept for the loop guard (loop_guard.call_kind:
+            # it tells a call a tool answered with an error from one it answered the same way every time).  No
+            # template reads it, so the prompt is the same either way - and a tool's text is never read for it
+            out["is_error"] = True
         if m.get("tool_calls"):
             calls = []
             for c in m["tool_calls"]:
@@ -953,6 +958,8 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
                 messages.append({"role": "tool", "content": _parts_of(block.get("content"))})
                 if (glm_dsa or inkling or qwen4) and block.get("tool_use_id"):
                     messages[-1]["tool_call_id"] = block["tool_use_id"]
+                if block.get("is_error") is True:      # (as in openai_to_messages: the client's own word on it)
+                    messages[-1]["is_error"] = True
         if text or calls or reasoning:
             out = {"role": m["role"], "content": ("\n\n" if deepseek else "").join(text)}
             if reasoning:

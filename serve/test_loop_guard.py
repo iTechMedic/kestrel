@@ -530,7 +530,8 @@ class Server(unittest.TestCase):
         self.assertLess(done["completion_tokens"], 300)
         self.assertEqual(len(eng.calls), 2)
         self.assertEqual(svc.loop_guard_counts, {"detected": 2, "penalised": 1, "thinking_closed": 0, "stopped": 1,
-                                                 "tool_repeats": 0, "tool_blocked": 0, "collapsed": 0, "kept_going": 0})
+                                                 "tool_repeats": 0, "tool_blocked": 0, "tool_unavailable": 0,
+                                                 "collapsed": 0, "kept_going": 0})
 
     def test_a_third_loop_in_the_thinking_closes_it(self):
         tok = Tok()
@@ -547,7 +548,8 @@ class Server(unittest.TestCase):
         self.assertEqual(eng.calls[3][0][-1], think_end)           # the thinking closed by its own token
         self.assertEqual(eng.calls[3][0].count(think_end), 1)
         self.assertEqual(svc.loop_guard_counts, {"detected": 3, "penalised": 2, "thinking_closed": 1, "stopped": 0,
-                                                 "tool_repeats": 0, "tool_blocked": 0, "collapsed": 0, "kept_going": 0})
+                                                 "tool_repeats": 0, "tool_blocked": 0, "tool_unavailable": 0,
+                                                 "collapsed": 0, "kept_going": 0})
 
     def test_a_stop_before_any_answer_text_says_so(self):
         # a model with no end-of-thinking token that loops in its reasoning: the guard can only end it - never with
@@ -1048,7 +1050,7 @@ class ToolBlock(unittest.TestCase):
         svc.prepare(msgs, tools, kw, 100)
         self.assertTrue(kw["_blocked"])                                 # still blocked after "continue" ...
         self.assertEqual(seen[-1][-2:], [msgs[-1], {"role": "user", "content": LG.blocked_note(
-            LG.tool_blocked(msgs))}])                                   # ... and the model is told so first
+            LG.tool_blocked(msgs, LG.tool_names(tools)))}])             # ... and the model is told so first
         self.assertIn(NMCLI[0], seen[-1][-1]["content"])
 
     def test_it_does_not_end_its_turn_with_nothing(self):
@@ -1831,6 +1833,417 @@ class Memo(unittest.TestCase):
         for t in ts:
             t.join()
         self.assertEqual(bad, [])
+
+
+
+PI = ("read", "bash", "edit", "write")        # (the tools the Phase 13C Pi harness registered: read, bash, edit, write)
+
+
+def asked(*rounds, tools=PI, user="add a --median flag to csvstats.py"):
+    """A Chat Completions request whose rounds are (tool name, arguments, result, the client's own error flag);
+    its template messages, its tools and its kwargs - what Service.prepare is given."""
+    from serve.frontend import openai_to_messages
+    msgs = [{"role": "user", "content": user}]
+    for i, r in enumerate(rounds):
+        err = r[3] if len(r) > 3 else False
+        msgs += [{"role": "assistant", "content": "", "tool_calls": [
+                     {"id": f"c{i}", "type": "function", "function": {"name": r[0], "arguments": r[1]}}]},
+                 dict({"role": "tool", "tool_call_id": f"c{i}", "content": r[2]}, is_error=True) if err
+                 else {"role": "tool", "tool_call_id": f"c{i}", "content": r[2]}]
+    return openai_to_messages({"messages": msgs,
+                               "tools": [{"type": "function", "function": {"name": t, "parameters": {}}}
+                                         for t in tools]})
+
+
+def ls(name="bash", n=3, out="README.md\ncsvstats.py\ndata.csv", err=False):
+    """n rounds of the same call to `name`, the same result every time."""
+    return asked(*((name, {"command": "ls"}, out, err) for _ in range(n)))
+
+
+class Kinds(unittest.TestCase):
+    """What a call the model keeps making was, as far as this request can tell (loop_guard.call_kind), and what the
+    guard then says about it.  Phase 13D proved the old wording wrong on real traffic: NemoChonk invented
+    `execute_command` and its namespace spellings 24 times, every note told it the tool had run and given the same
+    result, and it read that as proof the tool existed - then spent its turns on more spellings."""
+
+    def test_the_request_owns_the_names_that_count(self):
+        from serve.frontend import openai_to_messages
+        self.assertEqual(LG.tool_names([{"type": "function", "function": {"name": "bash"}},
+                                        {"function": {"name": "read"}}]), ("bash", "read"))
+        self.assertEqual(LG.tool_names([{"name": "bash"}, {"name": "bash"}]), ("bash",))      # each once
+        self.assertIsNone(LG.tool_names(None))                       # no tools: nothing can be settled about a name
+        self.assertIsNone(LG.tool_names([]))
+        self.assertIsNone(LG.tool_names([{"function": {"name": "  "}}]))
+        # tool_choice "none": the tools stay with the client, none is offered - the converter drops them
+        req = {"messages": [{"role": "user", "content": "x"}],
+               "tools": [{"type": "function", "function": {"name": "bash"}}], "tool_choice": "none"}
+        self.assertIsNone(openai_to_messages(req)[1])
+
+    def test_a_namespaced_tool_is_offered_both_ways(self):
+        # a call to a tool declared "weather::get" comes back as "get" with the namespace beside it: reading only
+        # one of the two spellings would tell the model a tool it has is one it does not have
+        self.assertTrue(LG.offers(("weather::get",), "get"))
+        self.assertTrue(LG.offers(("weather::get",), "weather::get"))
+        self.assertTrue(LG.offers(("get",), "weather::get"))
+        self.assertFalse(LG.offers(("weather::get",), "post"))
+        self.assertFalse(LG.offers(("weather::get",), ""))
+        self.assertEqual(LG.call_kind("get", None, ("weather::get",)), LG.REPEATED)
+
+    def test_the_four_kinds(self):
+        m = {"role": "tool", "content": "Tool execute_command not found"}
+        self.assertEqual(LG.call_kind("execute_command", m, PI), LG.UNAVAILABLE)
+        self.assertEqual(LG.call_kind("bash", dict(m, is_error=True), PI), LG.ERRORED)
+        self.assertEqual(LG.call_kind("bash", m, PI), LG.REPEATED)        # the same words, from a tool that exists
+        self.assertEqual(LG.call_kind("", m, PI), LG.MALFORMED)
+        self.assertEqual(LG.call_kind(None, m, PI), LG.MALFORMED)
+        # with no tool definitions there is nothing to compare a name to, so nothing is claimed about one
+        self.assertEqual(LG.call_kind("execute_command", m, None), LG.REPEATED)
+        # and the text is never read for it: a tool that exists and says "not found" is not an unavailable tool
+        for text in ("Tool bash not found", "command not found: bash", "no such tool: bash", "bash: not a tool"):
+            self.assertEqual(LG.call_kind("bash", {"role": "tool", "content": text}, PI), LG.REPEATED)
+
+    def test_a_repeated_call_for_a_tool_that_is_not_there(self):
+        msgs, tools, _ = ls("execute_command")
+        rep = LG.tool_repeat(msgs, LG.tool_names(tools))
+        self.assertEqual((rep.kind, rep.times, rep.available), (LG.UNAVAILABLE, 3, PI))
+        note = LG.tool_note(rep)
+        self.assertIn("`execute_command`", note)                            # the name it asked for
+        self.assertIn("nothing has run", note)                              # and that nothing ran
+        self.assertIn("read, bash, edit, write", note)                      # the names that do exist
+        for claim in ("has now run", "already ran", "the same result", "runs, the same result"):
+            self.assertNotIn(claim, note)                                   # never that it ran
+        self.assertIn("last warning", LG.tool_note(rep._replace(times=5)))  # the next one is blocked
+
+    def test_a_registered_tool_that_keeps_failing(self):
+        msgs, tools, _ = ls("bash", err=True)
+        rep = LG.tool_repeat(msgs, LG.tool_names(tools))
+        self.assertEqual((rep.kind, rep.times), (LG.ERRORED, 3))
+        self.assertIn("same error", LG.tool_note(rep))          # what happened, not "nothing new here"
+        # the same tool answering the same way each time: the note it always had
+        msgs, tools, _ = ls("bash")
+        rep = LG.tool_repeat(msgs, LG.tool_names(tools))
+        self.assertEqual(rep.kind, LG.REPEATED)
+        self.assertIn("has now run 3 times", LG.tool_note(rep))
+
+    def test_a_call_that_names_no_tool(self):
+        msgs, tools, _ = ls("")
+        rep = LG.tool_repeat(msgs, LG.tool_names(tools))
+        self.assertEqual(rep.kind, LG.MALFORMED)
+        note = LG.tool_note(rep)
+        self.assertIn("named no tool", note)
+        self.assertIn("read, bash, edit, write", note)
+        self.assertNotIn("has now run", note)
+
+    def test_the_tool_list_is_bounded(self):
+        many = tuple(f"tool_{i}" for i in range(60))
+        self.assertEqual(LG.tool_list(many),
+                         ", ".join(f"tool_{i}" for i in range(LG.TOOL_LIST_MAX)) + " (+36 more)")
+        self.assertLess(len(LG.tool_list(many)), 300)
+        self.assertEqual(LG.tool_list(None), "")
+        # its own spellings, in its own order - not a name the server made up
+        self.assertEqual(LG.tool_list(("weather::get", "bash")), "weather::get, bash")
+
+
+    def test_a_blocked_call_that_never_ran_says_so(self):
+        msgs, tools, _ = asked(*(("execute_command", {"command": "ls"}, "Tool execute_command not found", True)
+                                 for _ in range(LG.TOOL_BLOCK)))
+        blocked = LG.tool_blocked(msgs, LG.tool_names(tools))
+        rep = list(blocked.values())[0]
+        self.assertEqual(rep.kind, LG.UNAVAILABLE)
+        for text in (LG.block_result(rep), LG.block_note(rep), LG.block_steer(rep, '{"command": "ls"}', 1),
+                     LG.blocked_note(blocked)):
+            for claim in ("already ran", "has now run", "the same result", "runs, the same result"):
+                self.assertNotIn(claim, text)                      # nothing may speak of a run it never had
+            self.assertIn("read, bash, edit, write", text)         # and it is told what it can call instead
+        self.assertIn("[Not run.", LG.block_result(rep))
+        self.assertIn("no tool of this request is called `execute_command`", LG.block_result(rep))
+        # a blocked call for a tool that does exist keeps the wording that fits it
+        msgs, tools, _ = asked(*(("bash", {"command": "ls"}, "README.md") for _ in range(LG.TOOL_BLOCK)))
+        rep = list(LG.tool_blocked(msgs, LG.tool_names(tools)).values())[0]
+        self.assertIn("already ran", LG.block_result(rep))
+
+    def test_a_turned_away_call_is_answered_at_once(self):
+        # the count that earns a note is about a tool that keeps answering the same thing; a call for a name the
+        # request does not offer needs its guidance the first time, with the names that do work
+        msgs, tools, _ = asked(("function:execute_command", {"command": "ls"},
+                                "Tool function:execute_command not found", True))
+        self.assertIsNone(LG.tool_repeat(msgs, LG.tool_names(tools)))         # once: no repeat note
+        dead = LG.unavailable_tools(msgs, LG.tool_names(tools))
+        self.assertEqual(dead, ["function:execute_command"])
+        note = LG.unavailable_note(dead, LG.tool_names(tools))
+        self.assertIn("`function:execute_command` is not one of the tools this request offers", note)
+        self.assertIn("nothing ran", note)
+        self.assertIn("read, bash, edit, write", note)
+        self.assertNotIn("has now run", note)
+
+    def test_only_the_calls_it_was_turned_away_for_are_named(self):
+        # a round with a real call and an invented one: the guidance is about the invented one, not the other
+        msgs, tools, _ = asked(("bash", {"command": "ls"}, "README.md\ncsvstats.py"),
+                               ("execute_command", {"command": "ls"}, "Tool execute_command not found", True))
+        available = LG.tool_names(tools)
+        self.assertEqual(LG.unavailable_tools(msgs, available), ["execute_command"])
+        self.assertNotIn("`bash`", LG.unavailable_note(LG.unavailable_tools(msgs, available), available))
+        # and it is about the results this request has to answer: a rejection from earlier, worked past with a
+        # real call since, gets no note - a thrash cannot pile up copies of one it was given
+        later = asked(("execute_command", {"command": "ls"}, "Tool execute_command not found", True),
+                      ("bash", {"command": "ls"}, "README.md"))
+        self.assertEqual(LG.unavailable_tools(later[0], LG.tool_names(later[1])), [])
+
+    def test_nothing_is_claimed_when_the_request_offers_no_tools(self):
+        # (a request with no tools, or tool_choice "none": a name cannot be wrong about a list that is not there)
+        msgs, tools, _ = asked(("execute_command", {"command": "ls"}, "nope", True), tools=())
+        self.assertIsNone(tools)
+        self.assertIsNone(LG.tool_repeat(msgs, None))                 # once: and nothing said about the name
+        self.assertEqual(LG.unavailable_tools(msgs, None), [])
+        self.assertEqual(LG.call_kind("execute_command", {"content": "nope"}, None), LG.REPEATED)
+
+
+class RejectedRounds(unittest.TestCase):
+    """collapse() and the rounds whose calls no tool of the request covers: those are the model's own evidence that
+    the name fails, and taking them out is what let the Phase 13C run go on trying spellings it had already been
+    turned away for - up to 8 of its tool rounds were left out of the prompt while the note above them said the
+    tool had run."""
+
+    def turns(self, n, name="execute_command", new=lambda i: ""):
+        msgs = [{"role": "user", "content": "add a --median flag to csvstats.py"}]
+        for i in range(n):
+            msgs += [{"role": "assistant", "content": "", "reasoning_content": "Let me try " + name + "." + new(i),
+                      "tool_calls": [{"id": f"c{i}", "type": "function",
+                                      "function": {"name": name, "arguments": {"command": "ls"}}}]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "content": f"Tool {name} not found", "is_error": True}]
+        return msgs
+
+    def test_the_first_rounds_of_a_failing_name_stay(self):
+        msgs = self.turns(6)
+        gone, kept = LG.collapse(msgs), LG.collapse(msgs, PI)     # (without the request's names: as it was)
+        self.assertEqual(len(kept.messages), 1 + 2 * LG.REJECT_KEEP)
+        self.assertLess(len(gone.messages), len(kept.messages))   # every one of those rounds used to go
+        self.assertEqual((gone.rounds, kept.rounds), (5, 6 - LG.REJECT_KEEP))
+        self.assertIn("execute_command", json.dumps(kept.messages))    # still there for the model to read
+        self.assertIn("Tool execute_command not found", json.dumps(kept.messages))
+
+    def test_it_stays_bounded(self):
+        # the copies are counted, not kept: however many rounds one name has, REJECT_KEEP of them stay
+        for n in (2, 4, 8, 16, 64):
+            c = LG.collapse(self.turns(n), PI)
+            size = len(c.messages) if c else 1 + 2 * n          # (None: too short to loop, the prompt as it is)
+            self.assertEqual(size, 1 + 2 * min(n, LG.REJECT_KEEP) if c else 1 + 2 * n, f"{n} rounds")
+
+    def test_the_next_request_starts_the_same(self):
+        msgs = self.turns(8, new=lambda i: f" Turn {i}." if i % 3 == 0 else "")
+        whole = LG.collapse(msgs, PI).messages
+        for cut in range(5, len(msgs) + 1, 2):
+            if msgs[cut - 1]["role"] != "tool":
+                continue
+            part = LG.collapse(msgs[:cut], PI)                  # (None: a conversation too short to loop yet)
+            if part is not None:
+                self.assertEqual(part.messages, whole[:len(part.messages)], f"cut {cut}")
+
+    def test_a_name_that_works_is_left_to_the_usual_rule(self):
+        msgs = self.turns(4, name="bash")          # a tool of the request, the same result every time
+        self.assertEqual(LG.collapse(msgs, PI).rounds, 3)                    # one round: the rest are its repeats
+        self.assertEqual(len(LG.collapse(msgs, PI).messages), 3)
+
+
+class Phase13C(unittest.TestCase):
+    """A deterministic replay of the recorded failure (validation/phase13d-tool-calling/raw/run/nc2/feature.jsonl):
+    NemoChonk's 24 calls, every one of them a name the request never offered, against the four tools the harness
+    registered.  The session file is validation evidence and not part of the checkout; without it the same
+    conversation is rebuilt from the name counts the Phase 13D report records."""
+
+    SESSION = ROOT.parent / "validation" / "phase13d-tool-calling" / "raw" / "run" / "nc2" / "feature.jsonl"
+
+    def conversation(self):
+        """The session's calls, in order, as (name, arguments, result, the client's error flag)."""
+        if not self.SESSION.exists():
+            names = (["function.execute_command"] * 7 + ["execute_command"] * 7 + ["functions.execute_command"] * 7
+                     + ["function:execute_command", "functions", "multi_tool_use.parallel"])
+            return [(n, {"command": "ls"}, f"Tool {n} not found", True) for n in names]
+        rounds = []
+        for line in self.SESSION.read_text().splitlines():
+            rec = json.loads(line)
+            if rec.get("type") != "message_end":        # (a message is logged twice: only its end has its content)
+                continue
+            m = rec.get("message") or {}
+            if m.get("role") == "assistant":
+                rounds += [[b["name"], b.get("arguments") or {}, "", True] for b in m.get("content") or []
+                           if b.get("type") == "toolCall"]
+            elif m.get("role") == "toolResult":
+                rounds[-1][2] = "".join(b.get("text", "") for b in m.get("content") or [])
+                rounds[-1][3] = bool(m.get("isError"))
+        return [tuple(r) for r in rounds]
+
+    def notes(self, rounds):
+        """Every note the guard would have put in that conversation, request by request, in order."""
+        msgs, tools, _ = asked(*rounds)
+        available = LG.tool_names(tools)
+        out = []
+        for turn in range(1, len(rounds) + 1):
+            head, _, _ = asked(*rounds[:turn])
+            rep = LG.tool_repeat(head, available)
+            if rep is not None:
+                out.append(LG.tool_note(rep))
+            elif LG.unavailable_tools(head, available):
+                out.append(LG.unavailable_note(LG.unavailable_tools(head, available), available))
+        return msgs, available, out
+
+    def test_no_note_ever_said_a_tool_ran_that_never_did(self):
+        rounds = self.conversation()
+        self.assertEqual(len(rounds), 24)
+        msgs, available, notes = self.notes(rounds)
+        self.assertEqual(available, PI)                    # the harness registered read, bash, edit, write
+        self.assertGreaterEqual(len(notes), 4)             # the guard did fire, as the engine log shows
+        for n in notes:
+            for claim in ("has now run", "already ran", "the same result", "runs, the same result"):
+                self.assertNotIn(claim, n)                 # nothing it was told could be read as proof it ran
+            self.assertIn(", ".join(PI), n)                # and every one of them named the tools it did have
+
+    def test_the_failure_history_stays_in_the_prompt(self):
+        rounds = self.conversation()
+        msgs, available, _ = self.notes(rounds)
+        before = LG.collapse([dict(m) for m in msgs])                  # what the prompt used to be
+        after = LG.collapse([dict(m) for m in msgs], available)
+        self.assertGreater(after.rounds, 0)                            # the loop is still collapsed
+        self.assertLess(after.rounds, before.rounds)                   # but not the failures along with it
+        for name in {r[0] for r in rounds}:                            # every name it tried, still readable
+            self.assertIn(name, json.dumps(after.messages))
+        self.assertEqual(before.messages[0], after.messages[0])        # the prompt's first message: unchanged
+
+    def test_the_replay_is_deterministic(self):
+        rounds = self.conversation()
+        self.assertEqual(self.notes(rounds)[2], self.notes(rounds)[2])     # the same notes, run after run
+
+
+class GuidanceInPrompt(unittest.TestCase):
+    """What Service.prepare puts in the prompt for a call no tool of the request covers, and its count."""
+
+    def service(self):
+        return Server().service(ScriptEngine(Tok(), "x"))
+
+    def test_the_prompt_gets_the_guidance_and_the_count(self):
+        svc = self.service()
+        seen, render = [], svc.render_ids
+        svc.render_ids = lambda messages, *a, **k: seen.append(messages) or render(messages, *a, **k)
+        msgs, tools, kw = asked(("function:execute_command", {"command": "ls"},
+                                 "Tool function:execute_command not found", True))
+        svc.prepare(msgs, tools, dict(kw), 100)
+        self.assertEqual(seen[-1][-1]["role"], "user")
+        self.assertIn("`function:execute_command` is not one of the tools this request offers",
+                      seen[-1][-1]["content"])
+        self.assertIn("read, bash, edit, write", seen[-1][-1]["content"])
+        self.assertEqual(msgs[-1]["content"], "Tool function:execute_command not found")  # the client's own stay
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_unavailable"], 1)
+        self.assertIn("maya:loop_guard_tool_unavailable_total 1", svc.prometheus())
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_repeats"], 0)      # not counted as a repeat
+        svc.prepare(msgs, tools, dict(kw), 100, guard=False)                  # the request's "loop_guard": false
+        self.assertEqual(seen[-1], msgs)
+
+    def test_a_repeated_one_gets_the_note_and_both_counts(self):
+        svc = self.service()
+        seen, render = [], svc.render_ids
+        svc.render_ids = lambda messages, *a, **k: seen.append(messages) or render(messages, *a, **k)
+        msgs, tools, kw = ls("execute_command")
+        svc.prepare(msgs, tools, dict(kw), 100)
+        self.assertIn("no tool of this request is called `execute_command`", seen[-1][-1]["content"])
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_repeats"], 1)
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_unavailable"], 1)
+
+    def test_a_request_without_tools_gets_nothing(self):
+        svc = self.service()
+        seen, render = [], svc.render_ids
+        svc.render_ids = lambda messages, *a, **k: seen.append(messages) or render(messages, *a, **k)
+        msgs, tools, kw = asked(("execute_command", {"command": "ls"}, "nope", True), tools=())
+        svc.prepare(msgs, tools, dict(kw), 100)
+        self.assertEqual(seen[-1], msgs)
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_unavailable"], 0)
+
+    def test_a_tool_that_exists_is_untouched(self):
+        svc = self.service()
+        seen, render = [], svc.render_ids
+        svc.render_ids = lambda messages, *a, **k: seen.append(messages) or render(messages, *a, **k)
+        msgs, tools, kw = ls("bash", err=True)              # a real tool, failing the same way each time
+        svc.prepare(msgs, tools, dict(kw), 100)
+        self.assertIn("same error", seen[-1][-1]["content"])
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_unavailable"], 0)
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_repeats"], 1)
+
+
+class TurnedAwayInAnAnswer(unittest.TestCase):
+    """End to end, in one answer: a call for a name no tool of the request covers is answered by the server the way
+    a blocked one always was - the client never sees it - and its result, its note and the steer all say the same
+    thing: nothing ran, and here is what there is."""
+
+    def call_named(self, name, cmd="ls"):
+        """call_text's shape, for another tool's name."""
+        return call_text(cmd).replace("<function=bash>", f"<function={name}>")
+
+    def answer(self, *scripts, rounds, tools=PI, max_tokens=4000):
+        svc = Server().service(ScriptEngine(Tok(), *scripts))
+        eng = svc.engine
+        msgs, tools_, kw = asked(*rounds, tools=tools)
+        ids, thinking, max_new = svc.prepare(msgs, tools_, kw, max_tokens)
+        events, done = [], None
+        for kind, x in svc.run(ids, thinking, tools_, max_new, {"_blocked": kw.get("_blocked")},
+                               threading.Event()):
+            if kind == "event":
+                events.append(x)
+            elif kind == "done":
+                done = x
+        names = [e.call.name for e in events if e.kind == "tool_call"]
+        return svc, eng, names, "".join(e.text for e in events if e.kind == "content"), done
+
+    def stuck(self, n=LG.TOOL_BLOCK):
+        bad = "Tool execute_command not found"
+        return [("execute_command", {"command": "ls"}, bad, True) for _ in range(n)]
+
+    def test_a_blocked_call_that_never_ran_is_answered_as_one_that_never_ran(self):
+        svc, eng, names, text, done = self.answer(self.call_named("execute_command"), self.call_named("bash"),
+                                                  rounds=self.stuck())
+        self.assertEqual(names, ["bash"])                    # the invented one never went out to the client
+        said = svc.tok.decode(eng.prompts[1][len(eng.prompts[0]):])
+        rep = LG.ToolRepeat("execute_command", LG.TOOL_BLOCK, LG.UNAVAILABLE, PI)
+        self.assertIn(LG.block_result(rep), said)            # the server's answer: not run, and never ran
+        self.assertIn(LG.block_note(rep), said)
+        self.assertIn("no tool of this request has that name", said)     # the steer, in the model's own words
+        self.assertIn("read, bash, edit, write", said)
+        for claim in ("already ran", "has now run", "the same result"):
+            self.assertNotIn(claim, said)
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_blocked"], 1)
+
+    def test_it_moves_on_to_a_real_tool_and_finishes(self):
+        svc, eng, names, text, done = self.answer(self.call_named("execute_command"),
+                                                  self.call_named("read", "csvstats.py"), rounds=self.stuck())
+        self.assertEqual(names, ["read"])                    # the tool it was offered: that one went out
+        self.assertEqual(done["finish"], "stop")               # and it ended normally, not on a cap
+        self.assertEqual(len(eng.prompts), 2)                  # one continuation: the answer was not cut short
+
+    def test_a_model_that_takes_the_hint_after_one_note_is_not_touched(self):
+        svc, eng, names, text, done = self.answer(self.call_named("bash"),
+                                                  rounds=[("execute_command", {"command": "ls"},
+                                                           "Tool execute_command not found", True)])
+        self.assertEqual((names, done["finish"]), (["bash"], "stop"))
+        for k in ("tool_blocked", "detected"):
+            self.assertEqual(svc.metrics()["loop_guard"][k], 0)          # no loop was needed to stop it
+
+    def test_a_request_whose_tools_changed_uses_the_ones_it_has_now(self):
+        # a tool registered earlier and gone now: in this request that name is not one it offers, and the note
+        # lists this request's tools - not the ones an earlier request had
+        same = [("shell", {"command": "ls"}, "README.md") for _ in range(3)]
+        msgs, tools, _ = asked(*same, tools=("shell", "read"))
+        self.assertEqual(LG.tool_repeat(msgs, LG.tool_names(tools)).kind, LG.REPEATED)
+        msgs, tools, _ = asked(*same, tools=("read", "write"))
+        rep = LG.tool_repeat(msgs, LG.tool_names(tools))
+        self.assertEqual(rep.kind, LG.UNAVAILABLE)
+        self.assertIn("Available tools: read, write.", LG.tool_note(rep))   # the list it has now, not before
+
+    def test_a_namespaced_tool_is_not_reported_as_missing(self):
+        # a tool declared "weather::get" whose result comes back under the bare name: the model does have it, and
+        # telling it otherwise is the very failure this is here to fix
+        same = [("get", {"city": "Rotterdam"}, "sunny") for _ in range(3)]
+        msgs, tools, _ = asked(*same, tools=("weather::get",))
+        rep = LG.tool_repeat(msgs, LG.tool_names(tools))
+        self.assertEqual(rep.kind, LG.REPEATED)
+        self.assertIn("has now run 3 times", LG.tool_note(rep))
 
 
 if __name__ == "__main__":

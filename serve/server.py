@@ -3512,7 +3512,7 @@ class Service:
         # the server started: loops seen, and how each was broken (the Monitor's totals, /metrics, Prometheus)
         self.loop_guard = True
         self.loop_guard_counts = {"detected": 0, "penalised": 0, "thinking_closed": 0, "stopped": 0, "tool_repeats": 0,
-                                  "tool_blocked": 0, "collapsed": 0, "kept_going": 0}
+                                  "tool_blocked": 0, "tool_unavailable": 0, "collapsed": 0, "kept_going": 0}
         self.loop_guard_storms = 0                       # (of them, the word storms the fragment detector saw)
         self.last_timings = None                         # the last finished request's, llama.cpp's names (/v1/status)
         self.last_request_at = None                      # when a request last started or finished
@@ -4705,6 +4705,9 @@ class Service:
              "Tool calls made again and again with the same result that got a note after them", guard["tool_repeats"]),
             ("maya:loop_guard_tool_blocked_total", "counter",
              "Tool calls the loop guard did not let out (made again after its notes)", guard["tool_blocked"]),
+            ("maya:loop_guard_tool_unavailable_total", "counter",
+             "Notes the loop guard put after calls for a tool the request does not offer, naming the ones it does",
+             guard["tool_unavailable"]),
             ("maya:loop_guard_kept_going_total", "counter",
              "Answers that would have ended the turn with nothing in a conversation that repeats itself, kept going",
              guard["kept_going"]),
@@ -4825,17 +4828,21 @@ class Service:
         With the loop guard (`guard`, else the server's) a tool call the model keeps making with the same result gets
         a note after that result (_tool_repeat); one it made again after TOOL_NUDGES such notes is blocked in this
         answer (kwargs["_blocked"] for run(), _block_suffixes); and in a conversation that repeats itself an answer
-        may not end the turn short (kwargs["_blocked"]["_keep"], _keep_suffix)."""
+        may not end the turn short (kwargs["_blocked"]["_keep"], _keep_suffix).  What the request's own tool
+        definitions offer (loop_guard.tool_names) says which of those calls named a tool it was never offered: the
+        wording of every note, block and steer follows that, and a call for a name the request does not offer gets
+        its guidance even the first time (loop_guard.unavailable_note)."""
         on = self.loop_guard if guard is None else guard
-        blocked = loop_guard.tool_blocked(messages) if on else {}
+        available = loop_guard.tool_names(tools) if on else None
+        blocked = loop_guard.tool_blocked(messages, available) if on else {}
         looping = bool(blocked) or bool(on and loop_guard.echoes(messages))
         asked = messages                            # (the request's own, before the prompt leaves anything out)
         if on:
-            noted = self._tool_repeat(messages)
+            noted = self._tool_repeat(messages, available)
             if blocked and len(noted) == len(messages) and messages and messages[-1].get("role") == "user" \
                     and loop_guard.go_on(messages[-1]):     # "continue": which calls stay blocked, said at once
                 noted = messages + [{"role": "user", "content": loop_guard.blocked_note(blocked)}]
-            messages = self._collapse(messages) + noted[len(messages):]
+            messages = self._collapse(messages, available) + noted[len(messages):]
         given, force = kwargs, kwargs.get("_force_tool")
         kwargs = {k: v for k, v in kwargs.items() if k != "_force_tool"}
         if force is not None and tools:
@@ -5522,10 +5529,11 @@ class Service:
         opens = getattr(self.template, "opens_thinking", None)
         return bool(opens(prompt)) if callable(opens) else prompt.rstrip().endswith("<think>")
 
-    def _collapse(self, messages):
+    def _collapse(self, messages, available=None):
         """A conversation that carries a loop across turns (loop_guard.collapse): its prompt without what the model
-        already wrote - only that prompt changes."""
-        c = loop_guard.collapse(messages)
+        already wrote - only that prompt changes.  `available` keeps the rounds that record a call for a tool the
+        request does not offer (loop_guard.REJECT_KEEP copies): the model's evidence that the name fails."""
+        c = loop_guard.collapse(messages, available)
         if c is None:
             return messages
         print(f"[maya] loop guard: the conversation repeats itself - left out of the prompt: {c.paragraphs} pieces "
@@ -5542,23 +5550,47 @@ class Service:
             self.loop_guard_counts["kept_going"] += 1
 
     def _tool_blocked(self, rep, tries):
-        print(f"[maya] loop guard: `{rep.name}` again after {loop_guard.TOOL_NUDGES} notes ({rep.times} runs, the same "
-              f"result): blocked ({tries}. time in this answer), not run - a note, the thinking steered away and on",
-              flush=True)
+        never = rep.kind in (loop_guard.UNAVAILABLE, loop_guard.MALFORMED)
+        print(f"[maya] loop guard: `{rep.name}` "
+              + (f"again, naming no tool of the request ({rep.times} times turned away): blocked ({tries}. time in "
+                 "this answer), not run - a note, the thinking steered away and on" if never else
+                 f"again after {loop_guard.TOOL_NUDGES} notes ({rep.times} runs, the same result): blocked "
+                 f"({tries}. time in this answer), not run - a note, the thinking steered away and on"), flush=True)
         with self.status_lock:
             self.loop_guard_counts["tool_blocked"] += 1
 
-    def _tool_repeat(self, messages):
+    def _tool_repeat(self, messages, available=None):
         """The loop guard across turns (loop_guard.tool_repeat): the request's last tool call, made again and again
         with the same arguments and the same result - a user message with loop_guard.tool_note() follows its result
         (inside the result GLM-5.3 ran the call again; as a message of its own it moved on).  Only this prompt changes:
         the client's conversation stays as it sent it (its next request matches the kept one up to that result, so
-        only the tail is read again)."""
-        rep = loop_guard.tool_repeat(messages)
+        only the tail is read again).
+
+        A call the model has just been turned away for, naming a tool this request does not offer, gets its guidance
+        the first time and not after a third (_tool_repeat's count is about a tool that keeps answering the same):
+        the name it asked for, that nothing ran, and the names that do exist."""
+        rep = loop_guard.tool_repeat(messages, available)
         if rep is None:
-            return messages
-        print(f"[maya] loop guard: `{rep.name}` {rep.times} times with the same arguments and result: a note after it",
-              flush=True)
+            if available is None:
+                return messages
+            dead = loop_guard.unavailable_tools(messages, available)
+            if not dead:
+                return messages
+            print(f"[maya] loop guard: {' and '.join('`%s`' % n for n in dead)} names no tool of this request: "
+                  f"guidance after it, with the {len(loop_guard.tool_list(available).split(', '))} names it offers",
+                  flush=True)
+            with self.status_lock:
+                self.loop_guard_counts["tool_unavailable"] += 1
+            return messages + [{"role": "user",
+                                "content": loop_guard.unavailable_note(dead, available)}]
+        if rep.kind in (loop_guard.UNAVAILABLE, loop_guard.MALFORMED):
+            print(f"[maya] loop guard: `{rep.name}` {rep.times} times, naming no tool of this request: a note after "
+                  f"it, with the names it does offer", flush=True)
+            with self.status_lock:
+                self.loop_guard_counts["tool_unavailable"] += 1
+        else:
+            print(f"[maya] loop guard: `{rep.name}` {rep.times} times with the same arguments and result: a note "
+                  f"after it", flush=True)
         with self.status_lock:
             self.loop_guard_counts["tool_repeats"] += 1
         return messages + [{"role": "user", "content": loop_guard.tool_note(rep)}]
