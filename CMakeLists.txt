@@ -882,6 +882,12 @@ if(MAYA_BUILD_TESTS)
   add_executable(ds4_place_test tests/ds4_place_test.cpp)
   target_link_libraries(ds4_place_test PRIVATE maya_warnings)
   add_test(NAME ds4_place_test COMMAND ds4_place_test ${CMAKE_CURRENT_SOURCE_DIR}/data/expert-profile-ds4.bin)
+  # maya-ds4's optional fast-path startup self-checks (src/ds4/ds4_check_policy.hpp): a default-on fast path whose
+  # exact check fails cleanly falls back to the reference path with one warning; an explicit opt-in still aborts
+  # (host code only, no model, no GPU; 996c971e, #1803)
+  add_executable(ds4_check_policy_test tests/ds4_check_policy_test.cpp)
+  target_link_libraries(ds4_check_policy_test PRIVATE maya_warnings)
+  add_test(NAME ds4_check_policy_test COMMAND ds4_check_policy_test)
   # maya-ds4's room for the CPU lane's copies on their NUMA node (src/ds4/ds4_os.hpp): what a node short of free
   # memory releases of its file cache first, the node's meminfo read, the no-ops (host code only, no model, no GPU)
   find_package(Threads REQUIRED)
