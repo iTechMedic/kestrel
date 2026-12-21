@@ -1619,6 +1619,75 @@ def rocm_tensile_missing(root: Path, archs, libpath: str | None = None) -> tuple
     return missing, dirs[0]
 
 
+def rocm_tensile_flat_dir(src_dir: Path, cache_dir: Path, archs=None) -> Path | None:
+    """Offer a flat view of per-architecture ROCm files. Keep top-level files in a mixed tree.
+    (Selective integration of upstream a2aa7061's Tensile discovery: ROCm 10.2's nested per-arch
+    library folders, where hipBLASLt/rocBLAS want one folder naming every architecture.)"""
+    wanted = {str(a).lower() for a in archs} if archs else None
+    if not src_dir.is_dir():
+        return None
+    dirs = [d for d in src_dir.iterdir() if d.is_dir() and re.fullmatch(r"gfx[0-9a-f]+", d.name.lower())
+            and (wanted is None or d.name.lower() in wanted)]
+    if not dirs:
+        return None
+    files = {}
+    for directory in [src_dir, *sorted(dirs)]:
+        for f in directory.iterdir():
+            if not f.is_file():
+                continue
+            target = f.resolve(strict=True)
+            if files.setdefault(f.name, target) != target:
+                raise ValueError(f"two different libraries named {f.name}")
+    if not files:
+        return None
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    for name, target in files.items():
+        dst = cache_dir / name
+        try:
+            dst.symlink_to(target)
+        except FileExistsError:
+            if not dst.is_symlink() or dst.resolve() != target:
+                raise ValueError(f"unexpected file in the Tensile cache: {dst}")
+    return cache_dir
+
+
+def ds4_tensile_paths(a, root: Path, archs: list) -> None:
+    """Only for the DeepSeek helper opt-in. An explicit path takes priority over ROCm's defaults.
+    ROCm 10.2 lays its libraries out nested (core-*/lib/hipblaslt/library) and multiarch
+    (lib/x86_64-linux-gnu); ROCm 10.1's flat lib/rocblas/library stays as found.  (Selective
+    integration of upstream a2aa7061 - the discovery only, not its layout calibration or defaults.)"""
+    import hashlib
+    env_map = parse_env(getattr(a, "env", None) or [])
+    bases = [root / "lib", root / "lib64", *sorted((root / "lib").glob("*-linux-gnu")),
+             *(d / "lib" for d in sorted(root.glob("core-*")))]
+    for var, kind in (("ROCBLAS_TENSILE_LIBPATH", "rocblas"), ("HIPBLASLT_TENSILE_LIBPATH", "hipblaslt")):
+        raw = (env_map.get(var) or os.environ.get(var) or "").strip()
+        paths = [Path(raw).expanduser()] if raw else [base / kind / "library" for base in bases]
+        src = next((d for d in paths if d.is_dir()), None)
+        if src is None:
+            warn(f"Cannot find {kind} kernels. Set {var} to the library folder for all selected GPUs.")
+            continue
+        try:
+            # A different ROCm tree, package update or list of architectures gets a new view.
+            dirs = [src, *(d for d in src.iterdir() if d.name.lower() in archs and d.is_dir())]
+            key = repr((sorted(set(archs)), sorted((str(d.resolve()), d.stat().st_mtime_ns) for d in dirs)))
+            digest = hashlib.sha256(key.encode()).hexdigest()[:16]
+            cache = Path.home() / ".cache" / "maya" / "tensile-flat" / f"{kind}-{digest}"
+            flat = rocm_tensile_flat_dir(src, cache, archs)
+            active = flat or src
+            present = {m for f in active.iterdir() if f.is_file() and f.name.startswith("TensileLibrary")
+                       for m in re.findall(r"gfx[0-9a-f]+", f.name.lower())}
+            missing = sorted(set(archs) - present)
+            if missing:
+                warn(f"Cannot verify {kind} kernels for {', '.join(missing)}. Install them and set {var} "
+                     "to one library folder containing all architectures. Missing kernels can slow down prompts.")
+            if flat:
+                ok(f"Using a flat {kind} library view for {', '.join(sorted(set(archs)))}")
+                a.env = [x for x in (getattr(a, "env", None) or []) if not x.startswith(f"{var}=")] + [f"{var}={flat}"]
+        except (OSError, ValueError, RuntimeError) as e:
+            warn(f"Cannot prepare {kind} kernels ({e}). Set {var} to a flat folder with all selected GPU kernels.")
+
+
 def hip_info(bindir) -> str | None:
     """ROCm's hipInfo (on Windows: lists the GPUs as HIP numbers them, with their architecture)."""
     p = Path(bindir) / "hipInfo.exe" if bindir else None
@@ -1884,7 +1953,8 @@ def check_hip_pc(a, installed=False, text_only=True, ik2: bool = False, ds4: boo
             warn("ROCm older than 7 (MAYA_HIP_ALLOW_ROCM6=1): untested, the build or the engine may fail")
         if not shutil.which("c++"):
             fail("a C++ compiler is needed", "Ubuntu/Debian: sudo apt install build-essential")
-        env_lib = parse_env(getattr(a, "env", None) or []).get("ROCBLAS_TENSILE_LIBPATH")
+        env_map = parse_env(getattr(a, "env", None) or [])
+        env_lib = env_map.get("ROCBLAS_TENSILE_LIBPATH")
         missing_tensile, libdir = rocm_tensile_missing(root, [g["arch"] for g in chosen], env_lib)
         if missing_tensile:
             pkgs = " ".join(f"amdrocm-blas*-{arch}" for arch in missing_tensile)
@@ -1892,6 +1962,8 @@ def check_hip_pc(a, installed=False, text_only=True, ik2: bool = False, ds4: boo
                  f"engines that use hipBLAS/rocBLAS will fail at launch on that GPU - install the missing ROCm BLAS "
                  f"package (e.g. `sudo apt install {pkgs}` or `rocblas`), or set ROCBLAS_TENSILE_LIBPATH to a library "
                  f"folder that includes {', '.join(missing_tensile)}")
+        if ds4 and ("DS4_HELPER" in env_map or "MAYA_DS4_HELPER" in env_map):
+            ds4_tensile_paths(a, root, [g["arch"] for g in chosen])
     cpu, avx2, avx512 = S.cpu_info()
     if not avx2:
         # as on CUDA (#32): the CPU expert lane falls back to ggml's own kernels (src/kernels/cpu/expert_layout.cpp)

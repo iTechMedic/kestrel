@@ -1607,5 +1607,147 @@ class LinuxRocmTensileTests(unittest.TestCase):
             self.assertFalse(any("ROCBLAS_TENSILE_LIBPATH" in w for w in warns), warns)
 
 
+class Ds4TensilePathsTests(unittest.TestCase):
+    """ds4_tensile_paths (selective integration of upstream a2aa7061's discovery): ROCm 10.2's nested
+    (core-*/lib/hipblaslt/library) and multiarch layouts get a flat symlink view for the DeepSeek
+    helper; ROCm 10.1's already-flat folders are left exactly as they are.  Synthetic filesystems."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.rocm = self.root / "rocm"
+        self.a = SimpleNamespace(env=[])
+        self.warns, self.oks = [], []
+
+    def run_paths(self, archs=("gfx1201", "gfx1151"), env=()):
+        self.a.env = list(env)
+        with patch.dict(os.environ, {"HOME": str(self.home)}, clear=False), \
+                patch.object(maya, "warn", side_effect=self.warns.append), \
+                patch.object(maya, "ok", side_effect=self.oks.append):
+            os.environ.pop("ROCBLAS_TENSILE_LIBPATH", None)
+            os.environ.pop("HIPBLASLT_TENSILE_LIBPATH", None)
+            maya.ds4_tensile_paths(self.a, self.rocm, list(archs))
+        return {kv.split("=", 1)[0]: kv.split("=", 1)[1] for kv in self.a.env}
+
+    def test_nested_core_layout_gets_a_flat_view(self):
+        """ROCm 10.2's nested tree: per-arch subfolders under core-*/lib/<kind>/library become one flat
+        folder of symlinks, named by both Tensile variables."""
+        for kind in ("rocblas", "hipblaslt"):
+            for arch in ("gfx1201", "gfx1151"):
+                d = self.rocm / f"core-10.2/lib/{kind}/library/{arch}"
+                d.mkdir(parents=True)
+                (d / f"TensileLibrary_dat_3_{arch}.dat").write_text(kind + arch)
+        env = self.run_paths()
+        for kind in ("rocblas", "hipblaslt"):
+            view = Path(env[f"{kind.upper()}_TENSILE_LIBPATH"])
+            self.assertEqual(sorted(f.name for f in view.iterdir()),
+                             [f"TensileLibrary_dat_3_gfx1151.dat", f"TensileLibrary_dat_3_gfx1201.dat"])
+            self.assertTrue(all(f.is_symlink() for f in view.iterdir()))
+        self.assertTrue(any("flat hipblaslt library view" in w for w in self.oks), self.oks)
+        self.assertEqual(self.warns, [])
+
+    def test_multiarch_layout_is_found(self):
+        lib = self.rocm / "lib/x86_64-linux-gnu/hipblaslt/library/gfx1201"
+        lib.mkdir(parents=True)
+        (lib / "TensileLibrary_gfx1201.dat").write_text("x")
+        (self.rocm / "lib/rocblas/library/gfx1201").mkdir(parents=True)
+        env = self.run_paths(archs=("gfx1201",))
+        self.assertIn("HIPBLASLT_TENSILE_LIBPATH", env)
+
+    def test_explicit_path_wins_over_the_tree(self):
+        custom = self.root / "my-kernels/gfx1151"
+        custom.mkdir(parents=True)
+        (custom / "TensileLibrary.dat").write_text("x")
+        env = self.run_paths(env=[f"HIPBLASLT_TENSILE_LIBPATH={self.root / 'my-kernels'}"])
+        self.assertIn("tensile-flat", env["HIPBLASLT_TENSILE_LIBPATH"])
+        self.assertTrue((Path(env["HIPBLASLT_TENSILE_LIBPATH"]) / "TensileLibrary.dat").is_symlink())
+
+    def test_flat_rocm101_tree_is_left_untouched(self):
+        """ROCm 10.1's flat folders (files naming their arch, no gfx* subdirs): no view, no rewritten
+        environment - the discovery must not change the validated 10.1 path."""
+        for kind in ("rocblas", "hipblaslt"):
+            d = self.rocm / f"lib/{kind}/library"
+            d.mkdir(parents=True)
+            (d / f"TensileLibrary_lazy_{kind}.dat").write_text("flat")
+            (d / "TensileLibrary_lazy_GFX1201.dat").write_text("flat")
+            (d / "TensileLibrary_lazy_GFX1151.dat").write_text("flat")
+        env = self.run_paths()
+        self.assertEqual(env, {})
+        self.assertEqual(self.warns, [])
+
+    def test_conflicting_names_warn_and_change_nothing(self):
+        d = self.rocm / "core-10.2/lib/hipblaslt/library"
+        for arch in ("gfx1201", "gfx1151"):
+            (d / arch).mkdir(parents=True)
+            (d / arch / "TensileLibrary.dat").write_text(arch)   # same name, two different files
+        (self.rocm / "lib/rocblas/library").mkdir(parents=True)
+        env = self.run_paths()
+        self.assertNotIn("HIPBLASLT_TENSILE_LIBPATH", env)
+        self.assertTrue(any("Cannot prepare hipblaslt kernels" in w for w in self.warns), self.warns)
+
+    def test_a_missing_arch_is_said_not_fatal(self):
+        d = self.rocm / "core-10.2/lib/hipblaslt/library/gfx1151"
+        d.mkdir(parents=True)
+        (d / "TensileLibrary_dat_3.dat").write_text("x")
+        (self.rocm / "lib/rocblas/library").mkdir(parents=True)
+        env = self.run_paths()
+        self.assertIn("HIPBLASLT_TENSILE_LIBPATH", env)          # (the view is still offered)
+        # kernels are counted by file names naming the arch: a bare TensileLibrary.dat proves nothing
+        self.assertTrue(any("Cannot verify hipblaslt kernels for gfx1151, gfx1201" in w for w in self.warns),
+                        self.warns)
+
+    def test_no_kernels_at_all_warns_once_per_kind(self):
+        env = self.run_paths()
+        self.assertEqual(env, {})
+        self.assertTrue(any("Cannot find rocblas kernels" in w for w in self.warns), self.warns)
+        self.assertTrue(any("Cannot find hipblaslt kernels" in w for w in self.warns), self.warns)
+
+
+class Ds4TensileCallSiteTests(unittest.TestCase):
+    """check_hip_pc runs the helper discovery only for a DeepSeek setup that opted into the helper."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.rocm = self.root / "rocm"
+        (self.rocm / "llvm/bin").mkdir(parents=True)
+        (self.rocm / "llvm/bin/clang++").touch()
+        (self.rocm / "lib").mkdir()
+        (self.rocm / "lib/libhipblas.so").touch()
+        self.gpus = [{"index": 0, "arch": "gfx1201", "vendor": "amd", "name": "R9700", "vram_gb": 32}]
+
+    def check(self, env):
+        a = SimpleNamespace(backend="hip", gpu=0, gpus=None, no_vision=False, env=list(env),
+                            port=8099, host=None, api_key=None, gguf_dir=None, check=True, yes=True)
+        with patch.object(maya, "ROOT", self.root), patch.object(maya, "WIN", False), \
+                patch.object(maya.sys, "platform", "linux"), \
+                patch.dict(os.environ, {"ROCM_PATH": str(self.rocm), "MAYA_SH": "1"}, clear=False), \
+                patch.object(maya.S, "amd_gpus", return_value=self.gpus), \
+                patch.object(maya.S, "is_wsl", return_value=False), \
+                patch.object(maya.S, "cpu_info", return_value=("test CPU", True, True)), \
+                patch.object(maya, "mem_gb", return_value=(192, 128)), \
+                patch.object(maya, "tool_version", return_value=(7, 14)), \
+                patch.object(maya.shutil, "which", return_value="/usr/bin/c++"), \
+                patch.object(maya, "ds4_tensile_paths") as tp:
+            os.environ.pop("ROCBLAS_TENSILE_LIBPATH", None)
+            maya.check_hip_pc(a, ds4=True)
+        return tp
+
+    def test_helper_opt_in_runs_the_discovery(self):
+        for env in (["MAYA_DS4_HELPER=0"], ["DS4_HELPER=0"]):
+            with self.subTest(env=env[0]):
+                tp = self.check(env)
+                tp.assert_called_once()
+                self.assertEqual(tp.call_args.args[2], ["gfx1201"])
+
+    def test_no_helper_no_discovery(self):
+        tp = self.check([])
+        tp.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
