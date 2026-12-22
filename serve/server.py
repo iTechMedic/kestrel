@@ -5489,7 +5489,7 @@ class Service:
                 p = self.template.render(head, tools=tools, **{**kwargs, "add_generation_prompt": False})
                 f = self.template.render(head + tail, tools=tools, **kwargs)
             except Exception as e:                  # (a template that wants more than this: notes only)
-                print(f"[maya] loop guard: cannot block `{rep.name}` with this template ({e})", flush=True)
+                print(f"[maya] loop guard: cannot block `{loop_guard.shown(rep.name)}` with this template ({e})", flush=True)
                 return None
             if kwargs.get("enable_thinking") is False and f.endswith("<think>"):
                 f += "</think>"                     # (as render_ids)
@@ -5551,7 +5551,7 @@ class Service:
 
     def _tool_blocked(self, rep, tries):
         never = rep.kind in (loop_guard.UNAVAILABLE, loop_guard.MALFORMED)
-        print(f"[maya] loop guard: `{rep.name}` "
+        print(f"[maya] loop guard: `{loop_guard.shown(rep.name)}` "
               + (f"again, naming no tool of the request ({rep.times} times turned away): blocked ({tries}. time in "
                  "this answer), not run - a note, the thinking steered away and on" if never else
                  f"again after {loop_guard.TOOL_NUDGES} notes ({rep.times} runs, the same result): blocked "
@@ -5576,21 +5576,20 @@ class Service:
             dead = loop_guard.unavailable_tools(messages, available)
             if not dead:
                 return messages
-            print(f"[maya] loop guard: {' and '.join('`%s`' % n for n in dead)} names no tool of this request: "
-                  f"guidance after it, with the {len(loop_guard.tool_list(available).split(', '))} names it offers",
-                  flush=True)
+            print(f"[maya] loop guard: {' and '.join('`%s`' % loop_guard.shown(n) for n in dead)} names no tool "
+                  f"of this request: guidance after it, with the {len(available)} names it offers", flush=True)
             with self.status_lock:
                 self.loop_guard_counts["tool_unavailable"] += 1
             return messages + [{"role": "user",
                                 "content": loop_guard.unavailable_note(dead, available)}]
         if rep.kind in (loop_guard.UNAVAILABLE, loop_guard.MALFORMED):
-            print(f"[maya] loop guard: `{rep.name}` {rep.times} times, naming no tool of this request: a note after "
-                  f"it, with the names it does offer", flush=True)
+            print(f"[maya] loop guard: `{loop_guard.shown(rep.name)}` {rep.times} times, naming no tool of this "
+                  f"request: a note after it, with the names it does offer", flush=True)
             with self.status_lock:
                 self.loop_guard_counts["tool_unavailable"] += 1
         else:
-            print(f"[maya] loop guard: `{rep.name}` {rep.times} times with the same arguments and result: a note "
-                  f"after it", flush=True)
+            print(f"[maya] loop guard: `{loop_guard.shown(rep.name)}` {rep.times} times with the same arguments "
+                  f"and result: a note after it", flush=True)
         with self.status_lock:
             self.loop_guard_counts["tool_repeats"] += 1
         return messages + [{"role": "user", "content": loop_guard.tool_note(rep)}]
