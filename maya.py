@@ -16336,17 +16336,77 @@ def nemochonk_find_gguf_and_mmproj(folder: Path, key: str | None = None) -> tupl
     return gguf, mmproj
 
 
-def nemochonk_engine_flags(exe: Path | None = None) -> set:
-    """Flags the built maya-nemochonk --help advertises (empty set when the binary is missing or fails): a config
-    must not pass a switch an older build of the engine would stop on."""
+def nemochonk_engine_flags(exe: Path | None = None, lib_dirs=()) -> set | None:
+    """Flags the built maya-nemochonk --help advertises, probed with the runtime's library folders in front of
+    LD_LIBRARY_PATH (lib_dirs - the same folders serve/server.py:child_env gives the engine when it starts; an
+    engine built against a user's own ROCm answers nothing at all without them, Phase 15A).  The flag set when
+    --help answered; None when the probe could not read it (binary missing, it did not start, or it answered
+    nothing): a failed probe must never be mistaken for an engine without the switches.  A config must not pass
+    a switch an older build of the engine would stop on."""
     p = exe or NEMOCHONK_EXE
     if not p.is_file():
-        return set()
+        return None
+    env = dict(os.environ)
+    dirs = [str(d) for d in lib_dirs or () if d and Path(d).is_dir()]
+    if dirs:
+        var = "PATH" if WIN else "LD_LIBRARY_PATH"
+        env[var] = os.pathsep.join(dirs + ([env[var]] if env.get(var) else []))
     try:
-        r = subprocess.run([str(p), "--help"], capture_output=True, text=True, timeout=15)
-        return set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", (r.stdout or "") + "\n" + (r.stderr or "")))
+        r = subprocess.run([str(p), "--help"], capture_output=True, text=True, timeout=15, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    flags = set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", (r.stdout or "") + "\n" + (r.stderr or "")))
+    return flags or None
+
+
+def nemochonk_runtime_libs(pc: dict) -> list:
+    """The runtime library folders to fall back to when neither this run's build stamp nor the config before
+    names any: the ROCm check_pc chose, which is the runtime Kestrel validated on this PC - the same one the
+    engine of a --engine-dir install was built against when the driver set it up.  A distribution's /usr is
+    left out: its libraries are the loader's default already, and naming them would only invite a second ROCm
+    in beside one the engine was not built against."""
+    root = pc.get("rocm")
+    if not root or WIN:
+        return []
+    p = Path(str(root)).expanduser()
+    try:
+        if p.resolve() == Path("/usr"):
+            return []
     except OSError:
-        return set()
+        return []
+    return [str(d) for d in (p / "lib", p / "lib64") if d.is_dir()][:1]
+
+
+def nemochonk_pick_exe(a, old: dict) -> Path:
+    """The maya-nemochonk this setup run uses and writes into the config: --engine-dir's folder (the engine must
+    already be installed there - it is used as it stands), else the exe the config before already ran when that
+    very binary is still there, else the build folder's.  select_build_backend() resets the build folder's path
+    mid-setup, so a driver that installed the engine elsewhere must resolve it here once and keep it (Phase 15A:
+    the reset silently lost both the config's exe and its --mmproj detection)."""
+    given = getattr(a, "engine_dir", None)
+    if given:
+        p = Path(str(given)).expanduser() / NEMOCHONK_EXE.name
+        if not p.is_file():
+            fail(f"--engine-dir {given} has no {p.name}: the engine is not installed there",
+                 f"build or install {p.name} there first, or run the setup without --engine-dir to have Kestrel "
+                 f"compile it into {BUILD}")
+        return p
+    was = old.get("exe")
+    if was:
+        q = Path(str(was)).expanduser()
+        if q.name == NEMOCHONK_EXE.name and q.is_file():
+            return q
+        warn(f"the config's exe ({was}) is not a usable {NEMOCHONK_EXE.name}: this run uses {NEMOCHONK_EXE} "
+             "instead" + (" - the engine of the folder you chose before is gone" if q.name == NEMOCHONK_EXE.name
+                          else " - it is not a maya-nemochonk, and an unrelated binary is not adopted"))
+    return NEMOCHONK_EXE
+
+
+def nemochonk_use_exe(path: Path) -> None:
+    """Point this process's maya-nemochonk at `path` for the rest of the setup: exe_for_target reads the global
+    fresh on every call, so one resolution here reaches the disk check, the build and the config writer."""
+    global NEMOCHONK_EXE
+    NEMOCHONK_EXE = path
 
 
 def nemochonk_default_drafting(pc: dict) -> str:
@@ -16422,8 +16482,20 @@ def write_config_nemochonk(a, pc: dict, meta: dict | None, gguf: Path, tok: Path
     before = {str(cfg_path): cfg_path.read_text(encoding="utf-8-sig")} if cfg_path.exists() else {}
     old = read_json(cfg_path) if cfg_path.exists() else {}
     gpus = [int(g["index"]) for g in pc.get("gpus") or []]
-    flags = nemochonk_engine_flags(NEMOCHONK_EXE)
+    exe = nemochonk_pick_exe(a, old)                       # (the engine this run writes for: --engine-dir,
+    lib_dirs = (meta or {}).get("lib_dirs") or old.get("lib_dirs") or nemochonk_runtime_libs(pc)
+    flags = nemochonk_engine_flags(exe, lib_dirs)          # (probed on the runtime the config will start it on)
     use_mmproj = mmproj if (mmproj is not None and not getattr(a, "no_vision", False)) else None
+    if use_mmproj is not None and flags is None:
+        fail(f"the engine ({exe}) did not answer --help: Kestrel cannot tell whether it reads --mmproj, and the "
+             "vision file does not go into the config on a guess",
+             f"run {exe} --help yourself"
+             + (f" with LD_LIBRARY_PATH={os.pathsep.join(lib_dirs)}" if lib_dirs else "")
+             + " and fix what it reports - usually the runtime libraries it was built against are missing "
+               "(lib_dirs) - then run the setup again")
+    if use_mmproj is None and flags is None:
+        warn(f"the engine ({exe}) did not answer --help: switches that have to be probed are left out; "
+             "the text-only config is written as it stands")
     weights_gb = nemochonk_entry(key)["memory_gb"] if nemochonk_published(key) else 0.0
     ram_gb, ram_note = nemochonk_ram_tier_gb(pc, ctx, kv, weights_gb)
     if ram_gb is not None and getattr(a, "ram_gb", None):
@@ -16440,7 +16512,7 @@ def write_config_nemochonk(a, pc: dict, meta: dict | None, gguf: Path, tok: Path
     inst = {"family": "nemochonk", "quant": quant_name, **({"nemochonk_quant": key} if key else {}),
             "mtp": "builtin", "drafting": drafting}
     sampling, effort = Q.model_defaults({"installer": inst})
-    cfg = {"exe": str(NEMOCHONK_EXE), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
+    cfg = {"exe": str(exe), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
            "tokenizer": str(tok), "chat_template": str(tok / "chat_template.jinja"),
            "model_name": old.get("model_name") or NEMOCHONK_MODEL_NAME,
            # the port this install already answers on wins over a bare default: re-running the setup must not move
@@ -16449,8 +16521,8 @@ def write_config_nemochonk(a, pc: dict, meta: dict | None, gguf: Path, tok: Path
            "sampling": sampling, "reasoning_effort": effort,
            # the ROCm user-space libraries this engine starts on: the same per-model runtime selection every other
            # Kestrel engine gets from the build's stamp (serve/server.py:child_env puts them in LD_LIBRARY_PATH), so a
-           # 10.2-built engine and a 10.1-built one can live in one install
-           "lib_dirs": (meta or {}).get("lib_dirs") or old.get("lib_dirs") or [],
+           # 10.2-built engine and a 10.1-built one can live in one install; the probe above used these same folders
+           "lib_dirs": lib_dirs,
            "log": str(cfg_path.with_suffix(".log"))}
     kept += keep_server_settings(cfg, old, a, ())
     cfg["installer"] = {**inst, "models_dir": str(models_root), "model_dir": str(home),
@@ -16521,6 +16593,10 @@ def set_up_nemochonk(a, prev: dict) -> Path | None:
              "DeepSeek-V4.1-Flash stays the recommended model for long work")
     ok(f"model folder: {d}")
 
+    exe = nemochonk_pick_exe(a, prev)                  # (the engine this run uses: --engine-dir's, the config
+    if exe != NEMOCHONK_EXE:                           #  before's, or the build folder's - resolved once, here,
+        nemochonk_use_exe(exe)                         #  because select_build_backend resets the global below)
+
     own_gguf, _ = nemochonk_find_gguf_and_mmproj(d, key) if getattr(a, "model_dir", None) else (None, None)
     if own_gguf is None and nemochonk_published(key):
         m_pre = nemochonk_entry(key)
@@ -16539,7 +16615,18 @@ def set_up_nemochonk(a, prev: dict) -> Path | None:
         check_build_disk_space(NEMOCHONK_EXE, bool(getattr(a, "rebuild", False)))
 
     llama = tools_step(a)                              # 3
-    meta = build_step(a, pc, llama, "maya-nemochonk")  # 4
+    if NEMOCHONK_EXE.parent != BUILD and NEMOCHONK_EXE.is_file():
+        # the engine lives in a folder this setup does not build (a driver installed it, as on the rig of
+        # Phase 15A): it is used as it stands.  Compiling into the build folder while the config points at the
+        # chosen one would only build an engine nobody starts; the stamp in the build folder describes that
+        # folder's engine, so its lib_dirs must not be claimed for this one either.
+        if getattr(a, "rebuild", False):
+            fail("--rebuild compiles into the build folder (" + str(BUILD) + "), not into the engine folder in use",
+                 f"rebuild {NEMOCHONK_EXE.name} with your own build system, or run the setup without --engine-dir")
+        ok(f"engine used as it stands: {NEMOCHONK_EXE} (nothing compiled: it is outside {BUILD})")
+        meta = {}
+    else:
+        meta = build_step(a, pc, llama, "maya-nemochonk")  # 4
     if not NEMOCHONK_EXE.exists():
         fail(f"the engine was not built ({NEMOCHONK_EXE})", "the reason is in the build's messages above")
 
@@ -16880,6 +16967,10 @@ def main() -> int:
                                             "than your CUDA accepts)")
     ap.add_argument("--llama-dir", help="a llama.cpp checkout at the pinned commit, instead of downloading its source")
     ap.add_argument("--rebuild", action="store_true", help="compile the engine again")
+    ap.add_argument("--engine-dir", metavar="DIR", default=None,
+                    help="the folder maya-nemochonk is installed in, when it is not the build folder the setup "
+                         "would use (NemoChonk setup: the engine there is used as it stands and must already "
+                         "exist; --rebuild cannot compile into it)")
     ap.add_argument("--full-build-output", action="store_true",
                     help="every line of the compilers on the screen (default: one progress line per compile step, "
                          "the rest in build-engine.log / build-vision.log; MAYA_BUILD_OUTPUT=full does the same)")

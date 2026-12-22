@@ -12,6 +12,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import sys
 import tempfile
 import unittest
@@ -534,6 +535,201 @@ class NemoChonkStartsFromItsConfig(unittest.TestCase):
         got, out = self.start(path)
         self.assertIsInstance(got, SystemExit)
         self.assertIn("the model's GGUF file is missing", out)       # (not "the pack is missing")
+
+
+class NemoChonkEngineChoiceAndProbe(unittest.TestCase):
+    """Phase 15A's rig defect, made regression-proof.  select_build_backend() resets BUILD and NEMOCHONK_EXE to
+    build-hip mid-setup, so a driver that installed the engine in another folder silently lost both the config's
+    exe and its --mmproj flag (the probe ran --help without the runtime's LD_LIBRARY_PATH, on a path the reset had
+    just made nonexistent).  These drive the real writer and the real probe against a fake engine script that
+    records the library path it was probed with.  No GPU, no network."""
+
+    HELP_MM = ("--model FILE  the GGUF\n--mmproj FILE  a vision projector\n"
+               "--ram-gb N  the RAM expert tier\n--drafting MODE  drafting\n")
+    HELP_NO_MM = "--model FILE  the GGUF\n--ram-gb N  the RAM expert tier\n"
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+        self._root, self._exe = maya.ROOT, maya.NEMOCHONK_EXE
+        maya.ROOT = self.root
+        self.rocm = self.root / "rocm-10.2"          # (a TheRock-style user-space tree: not /usr)
+        (self.rocm / "lib").mkdir(parents=True)
+        self.meta = None                              # (the build stamp this run hands the writer)
+        self.envlog = self.root / "probe-env.txt"
+
+    def tearDown(self):
+        maya.ROOT, maya.NEMOCHONK_EXE = self._root, self._exe
+        self._td.cleanup()
+
+    def engine(self, where, *, help_text=None, rc=0):
+        """A maya-nemochonk that records the LD_LIBRARY_PATH it was run with and answers --help."""
+        where.mkdir(parents=True, exist_ok=True)
+        p = where / ("maya-nemochonk.exe" if maya.WIN else "maya-nemochonk")
+        body = "#!/bin/sh\n"
+        if not maya.WIN:
+            body += f'printf "%s" "$LD_LIBRARY_PATH" > {str(self.envlog)!r}\n'
+        body += f"printf %s {shlex.quote(help_text if help_text is not None else self.HELP_MM)}\nexit {rc}\n"
+        p.write_text(body, encoding="utf-8")
+        p.chmod(0o755)
+        return p
+
+    def probed_libs(self):
+        return self.envlog.read_text(encoding="utf-8") if self.envlog.exists() else ""
+
+    def write(self, prev=None, mmproj=None, **kw):
+        """The real writer, the real probe: only the RAM figure and the start script are held."""
+        path = self.root / "maya-nemochonk-maya-l.json"
+        if prev is not None:
+            path.write_text(json.dumps(prev), encoding="utf-8")
+        a = SimpleNamespace(**dict({"port": None, "host": None, "api_key": None, "env": None, "no_vision": False,
+                                    "rebuild": False, "vram_reserve_mib": None, "ram_gb": None,
+                                    "engine_dir": None}, **kw))
+        pc = {"backend": "hip", "gpus": [NemoChonkOnAmd.R9700, NemoChonkOnAmd.R8060S],
+              "archs": ["gfx1201", "gfx1151"]}
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), \
+             mock.patch.object(maya, "mem_gb", return_value=(128.0, 16.0)), \
+             mock.patch.object(maya, "write_run_script", return_value=self.root / "start.sh"):
+            try:
+                got = maya.write_config_nemochonk(a, pc, self.meta, self.root / "s-00001-of-00002.gguf",
+                                                  self.root / "tok", 32768, "auto", "auto", self.root, self.root,
+                                                  mmproj, prev or {})
+            except SystemExit as e:
+                return e, buf.getvalue()
+        return json.loads(got.read_text(encoding="utf-8")), buf.getvalue()
+
+    # --- the 15A defect: an engine outside the build folder ---
+
+    def test_an_installed_engine_outside_the_build_folder_survives_the_setup_run(self):
+        # the rig's shape: the engine was installed into its 10.2 folder and the config before names it; the
+        # setup must keep that exe and still see --mmproj (probed with the runtime's library path)
+        exe = self.engine(self.root / "kestrel-build-102")
+        prev = {"exe": str(exe), "lib_dirs": [str(self.rocm / "lib")], "port": 8080}
+        cfg, out = self.write(prev=prev, mmproj=self.root / "mmproj-BF16.gguf")
+        self.assertEqual(cfg["exe"], str(exe), out)
+        self.assertIn("--mmproj", cfg["args"])                     # (the defect: silently absent)
+        self.assertIn(str(self.rocm / "lib"), self.probed_libs())  # (the defect: probed without the runtime)
+
+    def test_engine_dir_flag_selects_the_engine_and_its_probe(self):
+        exe = self.engine(self.root / "kestrel-build-102")
+        self.meta = {"lib_dirs": [str(self.rocm / "lib")]}
+        cfg, out = self.write(mmproj=self.root / "mmproj-BF16.gguf", engine_dir=str(self.root / "kestrel-build-102"))
+        self.assertEqual(cfg["exe"], str(exe), out)
+        self.assertIn("--mmproj", cfg["args"])
+        self.assertIn(str(self.rocm / "lib"), self.probed_libs())
+
+    def test_engine_dir_without_an_engine_is_refused_clearly(self):
+        err, out = self.write(mmproj=self.root / "mmproj-BF16.gguf", engine_dir=str(self.root / "nowhere"))
+        self.assertIsInstance(err, SystemExit)
+        self.assertIn("nowhere", out)
+        self.assertIn("maya-nemochonk", out)
+
+    def test_paths_with_spaces_work_end_to_end(self):
+        exe = self.engine(self.root / "engine dir with spaces")
+        self.meta = {"lib_dirs": [str(self.rocm / "lib")]}
+        cfg, out = self.write(mmproj=self.root / "proj dir" / "mmproj A.gguf",
+                              engine_dir=str(self.root / "engine dir with spaces"))
+        self.assertEqual(cfg["exe"], str(exe), out)
+        self.assertEqual(cfg["args"][cfg["args"].index("--mmproj") + 1], str(self.root / "proj dir" / "mmproj A.gguf"))
+
+    # --- the runtime the probe, and the config, must use ---
+
+    def test_the_runtime_of_the_build_travels_into_the_probe_and_the_config(self):
+        self.engine(self.root / "build-hip")
+        maya.NEMOCHONK_EXE = self.root / "build-hip" / "maya-nemochonk"
+        rocm101 = self.root / "opt-rocm-10.1" / "lib"          # (the fallback install, where it lives on the rig)
+        rocm101.mkdir(parents=True)
+        for lib in (str(self.rocm / "lib"), str(rocm101)):     # 10.2 native, then the 10.1 fallback
+            self.envlog.unlink(missing_ok=True)
+            self.meta = {"lib_dirs": [lib]}
+            cfg, out = self.write(mmproj=self.root / "mmproj-BF16.gguf")
+            self.assertEqual(cfg["lib_dirs"], [lib], out)
+            self.assertIn(lib, self.probed_libs())
+            self.assertIn("--mmproj", cfg["args"])              # (the probe answered on both runtimes)
+
+    def test_the_probe_falls_back_to_the_rocm_check_pc_chose(self):
+        # no stamp, no config before: check_pc's ROCm is the runtime Kestrel validated on this PC, and the
+        # config gets it so the engine starts on the same libraries the probe used
+        exe = self.engine(self.root / "kestrel-build-102")
+        path = self.root / "maya-nemochonk-maya-l.json"
+        a = SimpleNamespace(port=None, host=None, api_key=None, env=None, no_vision=False, rebuild=False,
+                            vram_reserve_mib=None, ram_gb=None, engine_dir=str(self.root / "kestrel-build-102"))
+        pc = {"backend": "hip", "gpus": [NemoChonkOnAmd.R9700, NemoChonkOnAmd.R8060S],
+              "archs": ["gfx1201", "gfx1151"], "rocm": str(self.rocm)}
+        with contextlib.redirect_stdout(io.StringIO()), \
+             mock.patch.object(maya, "mem_gb", return_value=(128.0, 16.0)), \
+             mock.patch.object(maya, "write_run_script", return_value=self.root / "start.sh"):
+            got = maya.write_config_nemochonk(a, pc, None, self.root / "s-00001-of-00002.gguf", self.root / "tok",
+                                              32768, "auto", "auto", self.root, self.root,
+                                              self.root / "mmproj-BF16.gguf", {})
+        cfg = json.loads(got.read_text(encoding="utf-8"))
+        self.assertEqual(cfg["exe"], str(exe))
+        self.assertEqual(cfg["lib_dirs"], [str(self.rocm / "lib")])
+        self.assertIn(str(self.rocm / "lib"), self.probed_libs())
+        self.assertIn("--mmproj", cfg["args"])
+
+    # --- a failed probe is not an engine without vision ---
+
+    def test_a_failed_probe_with_a_vision_file_is_an_actionable_error(self):
+        exe = self.engine(self.root / "build-hip", rc=3, help_text="")     # (missing runtime libraries: rc 3)
+        maya.NEMOCHONK_EXE = exe
+        err, out = self.write(mmproj=self.root / "mmproj-BF16.gguf")
+        self.assertIsInstance(err, SystemExit, "a silent text-only config was the defect: " + out)
+        self.assertIn("--help", out)
+        self.assertIn(str(exe), out)
+
+    def test_a_failed_probe_without_a_vision_file_still_writes_a_text_config(self):
+        exe = self.engine(self.root / "build-hip", rc=3, help_text="")
+        maya.NEMOCHONK_EXE = exe
+        cfg, out = self.write(mmproj=None)
+        self.assertNotIsInstance(cfg, SystemExit, out)
+        self.assertNotIn("--mmproj", cfg["args"])
+
+    def test_an_engine_genuinely_without_mmproj_support_gets_a_text_config(self):
+        exe = self.engine(self.root / "build-hip", help_text=self.HELP_NO_MM)
+        maya.NEMOCHONK_EXE = exe
+        cfg, out = self.write(mmproj=self.root / "mmproj-BF16.gguf")
+        self.assertNotIsInstance(cfg, SystemExit, "no --mmproj in a real --help is not a failed probe: " + out)
+        self.assertNotIn("--mmproj", cfg["args"])
+
+    def test_the_projector_is_written_when_the_engine_advertises_it(self):
+        exe = self.engine(self.root / "build-hip")
+        maya.NEMOCHONK_EXE = exe
+        cfg, out = self.write(mmproj=self.root / "mmproj-BF16.gguf")
+        self.assertEqual(cfg["args"][cfg["args"].index("--mmproj") + 1], str(self.root / "mmproj-BF16.gguf"))
+
+    # --- re-runs, fallbacks, and the stock path ---
+
+    def test_a_re_setup_keeps_the_chosen_engine_and_its_runtime(self):
+        exe = self.engine(self.root / "kestrel-build-102")
+        self.meta = {"lib_dirs": [str(self.rocm / "lib")]}
+        first, out = self.write(mmproj=self.root / "mmproj-BF16.gguf",
+                                engine_dir=str(self.root / "kestrel-build-102"))
+        again, out = self.write(prev=first, mmproj=self.root / "mmproj-BF16.gguf")   # (no flag the second time)
+        self.assertEqual(again["exe"], str(exe), out)
+        self.assertEqual(again["lib_dirs"], [str(self.rocm / "lib")], out)
+        self.assertIn("--mmproj", again["args"])
+
+    def test_a_vanished_previous_exe_falls_back_to_the_build_folder_saying_so(self):
+        exe = self.engine(self.root / "build-hip")
+        maya.NEMOCHONK_EXE = exe
+        cfg, out = self.write(prev={"exe": str(self.root / "old-gone" / "maya-nemochonk")}, mmproj=None)
+        self.assertEqual(cfg["exe"], str(exe), out)
+        self.assertIn("old-gone", out)          # (the fallback is said, not silent)
+
+    def test_the_stock_build_folder_flow_is_unchanged(self):
+        exe = self.engine(self.root / "build-hip")
+        maya.NEMOCHONK_EXE = exe
+        self.meta = {"lib_dirs": [str(self.rocm / "lib")]}
+        cfg, out = self.write(mmproj=self.root / "mmproj-BF16.gguf")
+        self.assertEqual(cfg["exe"], str(exe), out)          # (the build folder's own engine, as always)
+        self.assertIn("--mmproj", cfg["args"])
+
+    def test_the_probe_answers_none_when_the_binary_is_missing_or_silent(self):
+        self.assertIsNone(maya.nemochonk_engine_flags(self.root / "no-such-engine"))
+        quiet = self.engine(self.root / "quiet", help_text="")
+        self.assertIsNone(maya.nemochonk_engine_flags(quiet))
 
 
 class NemoChonkDeepSeekUntouched(unittest.TestCase):
