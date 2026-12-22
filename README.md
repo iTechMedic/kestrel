@@ -72,7 +72,7 @@ To start again, run the same launcher from the `kestrel` folder.
 
 For **DeepSeek-V4.1-Flash-1214**, choose **Maya-XS GGUF** (`deepseek-1214-maya-xs`, about 283 GB to download).
 The 1214 EXL3 option is deferred. Start with the suggested context size. See the
-[0.3.1 release notes](docs/RELEASE-NOTES-0.3.1.md) for long-context results, ROCm status and limitations.
+[0.3.2 release notes](docs/RELEASE-NOTES-0.3.2.md) for long-context results, ROCm status and limitations.
 
 ### Already cloned Kestrel?
 
