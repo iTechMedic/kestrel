@@ -208,7 +208,9 @@ class ModelName(unittest.TestCase):
                     maya.set_up(SimpleNamespace(parallel=None, backend="cuda"), {})
                 except KeyboardInterrupt:                # (GLM's step 1: the test stops there)
                     pass
-                named.assert_called_once_with(maya.FAMILY_TITLE[family])
+                #  DeepSeek's first name is the family's own (the quant, and so the version, is chosen later, in
+                #  set_up_ds4 - which this test stops before); every other family's title is its model's name
+                named.assert_called_once_with(maya.DS4_FAMILY if family == "deepseek" else maya.FAMILY_TITLE[family])
 
     def test_a_start_names_its_configs_model(self):
         with tempfile.TemporaryDirectory() as d:

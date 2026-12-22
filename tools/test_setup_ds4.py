@@ -2457,5 +2457,82 @@ class TwoSizes(unittest.TestCase):
         self.assertEqual(self.setup("maya-s"), s)                          # (set up again: still its own config)
 
 
+class SetupNamesTheDeepSeekVersion(unittest.TestCase):
+    """The setup screen's header names the DeepSeek version this setup actually takes.  Reported on
+    Discord (Kestrel 0.3.1): with 1214 Maya-XS chosen the files, the config and the dashboard were all
+    1214, while the header kept saying "Set up DeepSeek-V4.1-Flash-1017 on your own GPUs." - the
+    family's title was the 1017's own name (Q.MODEL).  These tests walk the real notification path
+    (set_up -> set_up_ds4 -> S.model_named, serve_on_screen -> setup_title), not the splash renderer."""
+
+    def names(self, fn):
+        with patch.object(maya.S, "model_named") as named:
+            try:
+                fn()
+            except KeyboardInterrupt:               # (the setup stops wherever the test puts the brake)
+                pass
+        return [c.args[0] for c in named.call_args_list]
+
+    def setup_names(self, **a_kw):
+        a = args(**a_kw)
+
+        def run():
+            with patch.object(maya, "choose_family", return_value="deepseek"), \
+                 patch.object(maya, "configs", return_value=[]), \
+                 patch.object(maya, "check_pc", side_effect=KeyboardInterrupt):
+                maya.set_up(a, {})
+        return self.names(run)
+
+    def test_1214_names_1214_after_the_choice(self):
+        got = self.setup_names(ds4_quant="1214-maya-xs")
+        self.assertEqual(got[0], maya.DS4_FAMILY)                # (neutral while the version is unknown)
+        self.assertEqual(got[-1], maya.DS4_1214)                 # (1214 from the choice on, through every step)
+        self.assertNotIn(maya.DS4, got)                          # (a 1214 setup never says 1017)
+
+    def test_a_legitimate_1017_still_names_1017(self):
+        self.assertEqual(self.setup_names(ds4_quant="exl3")[-1], maya.DS4)
+
+    def test_a_generic_deepseek_selection_claims_no_version_yet(self):
+        # the header's first name is the family's own: it must not claim 1017 before the version is known
+        def run():
+            with patch.object(maya, "choose_family", return_value="deepseek"), \
+                 patch.object(maya, "configs", return_value=[]), \
+                 patch.object(maya, "choose_ds4_quant", side_effect=KeyboardInterrupt):
+                maya.set_up(args(), {})
+        self.assertEqual(self.names(run), [maya.DS4_FAMILY])
+
+    def test_switching_versions_updates_the_name(self):
+        self.assertEqual(self.setup_names(ds4_quant="1214-maya-xs")[-1], maya.DS4_1214)
+        self.assertEqual(self.setup_names(ds4_quant="exl3")[-1], maya.DS4)
+        self.assertEqual(self.setup_names(ds4_quant="1214-maya-xs")[-1], maya.DS4_1214)
+
+    def test_a_1214_config_names_1214_on_the_start_screen(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = Path(d) / "maya-deepseek-1214-maya-xs-hip.json"
+            cfg.write_text(json.dumps({"exe": "maya-ds4", "args": [], "backend": "hip",
+                                       "installer": {"family": "deepseek", "ds4_quant": "1214-maya-xs"}}),
+                           encoding="utf-8")
+            self.assertEqual(maya.setup_title(maya.read_json(cfg)), maya.DS4_1214)
+            with patch.object(maya, "server_command", side_effect=KeyboardInterrupt), \
+                 patch.object(maya.S, "model_named") as named:
+                with self.assertRaises(KeyboardInterrupt):
+                    maya.serve_on_screen(cfg, SimpleNamespace())
+            named.assert_called_once_with(maya.DS4_1214)
+
+    def test_an_older_deepseek_config_keeps_1017(self):
+        # a config written before the 1214 existed is a 1017 config (config_key: no record -> its exl3)
+        self.assertEqual(maya.setup_title({"exe": "maya-ds4", "args": [], "installer": {}}), maya.DS4)
+        # and one the setup never wrote carries no version: the family's name, not a claimed 1017
+        self.assertEqual(maya.setup_title({"exe": "maya-ds4", "args": []}), maya.DS4_FAMILY)
+
+    def test_the_model_step_header_names_the_selected_version(self):
+        # step 5 (the files, the pack) said "(DeepSeek-V4.1-Flash-1017)" for every quant, 1214 included
+        src = Path(maya.__file__).read_text(encoding="utf-8")
+        start = src.index("def set_up_ds4")
+        end = src.index("\ndef ", start + 10)
+        block = src[start:end]
+        self.assertIn('step(5, f"the model ({ds4_named(quant)})")', block)
+        self.assertNotIn('step(5, f"the model ({DS4})")', block)
+
+
 if __name__ == "__main__":
     unittest.main()

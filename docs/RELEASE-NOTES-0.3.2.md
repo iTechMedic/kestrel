@@ -31,6 +31,12 @@ this release except where listed.**
 - **Failed tool-call history is preserved.** A tool call no tool covers, or one the guard stopped,
   stays in the conversation as what it was rather than being rewritten or dropped, so the next turn
   sees the truth.
+- **The installer names the DeepSeek version it is setting up.** A DeepSeek-V4.1-Flash-1214 setup
+  downloaded the right 1214 files and wrote the right 1214 config while its header still read
+  "Set up DeepSeek-V4.1-Flash-1017 on your own GPUs" — the family's screen title had been the 1017's
+  own name. The header now shows a neutral DeepSeek-V4.1-Flash until the quant is chosen, then the
+  selected version — 1214 or 1017 — through download, packing and calibration, and a start from an
+  existing config names the version that config's files are of.
 - **The AMD model picker is aligned again.** Adding the NemoChonk family had shifted every picker row
   after it out of place on HIP builds (picking one model set up another). The row, its key and every
   other row are now checked against the family each answers to.

@@ -758,6 +758,8 @@ DRAFTS = ("mtp", "dflash2")                        # the setup's drafting choice
 # the rest of the experts in RAM.
 DS4 = "DeepSeek-V4.1-Flash-1017"
 DS4_1214 = "DeepSeek-V4.1-Flash-1214"
+DS4_FAMILY = "DeepSeek-V4.1-Flash"      # (the family's own name: what the screen may say before the quant is known -
+                                        #  Q.MODEL's deepseek entry is the 1017's name, so it is not this)
 DS4_1214_MANIFEST = ROOT / "tools" / "ds4" / "download_1214.json"
 # LibertAIDAI's EXL3 quant of the same 1214 model (tools/ds4/download_1214_exl3.json: its 45 shards, read in place, and
 # the two n-gram tables of DeepSeek's own 1214 checkpoint - the 1017 tables carry the same file names and the same sizes
@@ -3394,10 +3396,14 @@ FAMILY_TITLE = {**{k: v for k, v in Q.MODEL.items() if k in FAMILIES}, "qwen": "
 
 def setup_title(cfg: dict) -> str:
     """The setup screen's header name for a config: its family's, except a glm-dsa config (family "glm"), which
-    is GLM-5.3's own name, not GLM-5.3-Flash."""
+    is GLM-5.3's own name, not GLM-5.3-Flash, and a DeepSeek config, which is the version its own files are of
+    (ds4_named by the recorded quant; the family's name when no installer record names one - never a claimed 1017)."""
     if G53.config_is_glm_dsa(cfg):
         return G53.SHOWN
     fam = config_family(cfg)
+    if fam == "deepseek":
+        q = Q.config_key(cfg)
+        return ds4_named(q) if q else DS4_FAMILY
     return FAMILY_TITLE.get(fam, Q.MODEL.get(fam, ""))
 
 
@@ -9829,7 +9835,10 @@ def _set_up(a, prev: dict) -> Path | None:
             fail(f"drafting is not on Intel GPUs yet: {INTEL_GLM_SHOWN} decodes without a drafter there",
                  "remove --draft")
         a.intel_glm_test = True                        # (this run's first start asks the test question)
-    S.model_named(FAMILY_TITLE.get(family, Q.MODEL.get(family, family)))
+    #  DeepSeek's header cannot name a version yet (the quant is chosen a step later in set_up_ds4, which updates it
+    #  there): the family's own name, not Q.MODEL's - that one is the 1017's, and a 1214 setup said 1017 from here to
+    #  the end (reported on Discord).  Every other family's title is its model's name, as it always was.
+    S.model_named(DS4_FAMILY if family == "deepseek" else FAMILY_TITLE.get(family, Q.MODEL.get(family, family)))
     check_parallel(a, family)
     if config_family(prev) != family:
         prev = next((c for c in map(read_json, configs()) if config_family(c) == family and
@@ -11576,9 +11585,12 @@ def ds4_drafting_step(a, cfg_path: Path, pc: dict, offered: bool) -> None:
 
 
 def set_up_ds4(a, prev: dict) -> Path | None:
-    """DeepSeek-V4.1-Flash-1017's steps 1-8: the PC (Linux, RTX 30 / A100 or newer, the memory), the context, its
-    engine (build/maya-ds4), the files, the pack, the config.  No tuning: the engine balances its own split."""
+    """DeepSeek-V4.1-Flash's steps 1-8 (1017 or 1214, whichever the quant's files are of): the PC (Linux, RTX 30 /
+    A100 or newer, the memory), the context, its engine (build/maya-ds4), the files, the pack, the config.
+    No tuning: the engine balances its own split."""
     quant = choose_ds4_quant(a, prev)
+    S.model_named(ds4_named(quant))                    # (the header from here on: the version whose files this setup
+                                                       #  takes, through download, pack, calibration and the config)
     if prev and Q.config_key(prev) != quant:           # (quants side by side: this quant's own config's answers, if any)
         prev = next((c for c in map(read_json, configs()) if config_family(c) == "deepseek" and
                      c.get("backend", "cuda") == prev.get("backend", "cuda") and Q.config_key(c) == quant), prev)
@@ -11683,7 +11695,7 @@ def set_up_ds4(a, prev: dict) -> Path | None:
     shared = None
     look = gguf and old is None and quant not in DS4_ABL and quant != "maya-xs" and not ds4_is_1214(quant)
     if look:                                           # (its checks of the other model's tables print under the heading)
-        step(5, f"the model ({DS4})")
+        step(5, f"the model ({ds4_named(quant)})")     # (only 1017's UD quants reach here - named as the quant it is)
         shared = ds4_shared_tables(quant, d, models, m)
     if shared:                                         # (the same Q6_K tables are there: unsloth's UD-IQ3_S <-> Maya's)
         ok(f"{shared['what']}: {(m['download_gb'] - shared['model']['download_gb']):.0f} GB less to download")
