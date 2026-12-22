@@ -67,6 +67,13 @@ if(MAYA_QWEN4MOE_ONLY)
   include(cmake/qwen4moe.cmake)
   return()
 endif()
+# the NemoChonk engine alone (upstream's isolated-engine route, and a CPU-only setup with no GPU toolkits):
+# cmake/nemochonk.cmake, then none of the other targets
+option(MAYA_NEMOCHONK_ONLY "Build only maya-nemochonk (the NemoChonk engine)" OFF)
+if(MAYA_NEMOCHONK_ONLY)
+  include(cmake/nemochonk.cmake)
+  return()
+endif()
 option(MAYA_PREFILL_MMQ "Build the GGML MMQ prompt path for HIP (a HIP build needs it)" OFF)
 if(MAYA_PREFILL_MMQ AND NOT MAYA_ENABLE_HIP)
   message(FATAL_ERROR "MAYA_PREFILL_MMQ requires MAYA_ENABLE_HIP=ON")
@@ -2985,6 +2992,17 @@ endif()
 include(cmake/glm_dsa.cmake OPTIONAL)
 # the Qwen4 MoE engine (maya-qwen4moe), kept in its own file
 include(cmake/qwen4moe.cmake)
+# the NemoChonk engine (maya-nemochonk), kept in its own file, on the AMD/HIP path alone.
+#
+# Upstream builds it for CUDA, Intel SYCL and the CPU as well, and Kestrel does not offer those for this model:
+# what Kestrel validates is Maya-L on RDNA4 (Radeon AI PRO R9700 gfx1201 leading, Radeon 8060S gfx1151 as the
+# expert helper, native TheRock ROCm 10.2), and an engine nobody here has run is not something to put in front of
+# a user.  So the target is added to a HIP build beside maya-ds4 and to nothing else; cmake/nemochonk.cmake's own
+# MAYA_NEMOCHONK switch still lets a build leave it out, and MAYA_NEMOCHONK_ONLY above still builds it alone.
+# The engine is self-contained (it links no other Maya library), so this adds no dependency to the other engines.
+if(MAYA_ENABLE_HIP)
+  include(cmake/nemochonk.cmake)
+endif()
 if(MAYA_CPU_X86 AND MSVC AND CMAKE_CXX_COMPILER_ID MATCHES "IntelLLVM|Clang")
   # (icx / clang-cl on Windows take MSVC's switches but, as clang, want each instruction set named:
   #  /arch:AVX512 has no VNNI / VBMI / BITALG, /arch:AVX2 has no AVX-VNNI, /arch:AVX has no F16C)

@@ -138,6 +138,20 @@ CLEAN_PATTERNS = (
 CLEAN_NAME = "qwen4moe"
 CLEAN_EXCLUDED = ("docs", "data", "ref", "third_party")  # never in the clean set
 CORPUS_EXCLUDED = ("third_party", "ref")                 # never legacy code
+# maya-nemochonk (added to Kestrel from upstream v1.2.35) is a sibling engine upstream derived from maya-qwen4moe:
+# the two share boilerplate by construction, so it is not "legacy code" for R4 and comparing them reports
+# coincidences (q4_vision.h against nc_vision.h, and so on).  Upstream's own answer is a sibling-provenance file
+# pinning each accepted shared pair (its rule 3c); Kestrel 0.3.2 does not carry that machinery, so the sibling's
+# engine trees stay out of the R4 corpus.  What that costs: the guard no longer watches for other code copying
+# from maya-nemochonk.  Every other engine path is still compared, and the attribution licence (L1) is still
+# enforced over the whole tree.  Adding upstream's rule 3c would restore the check; it is not a release blocker.
+SIBLING_ENGINES = ("src/nemochonk/", "tests/nemochonk/", "tools/nemochonk/", "tools/nemochonk_",
+                   "serve/nemochonk_vision.py")
+
+
+def sibling_engine(rel):
+    """A file belonging to the maya-nemochonk engine rather than to Maya's own history: see SIBLING_ENGINES."""
+    return rel.startswith(SIBLING_ENGINES)
 DOC_PATTERNS = ("docs/qwen4moe/**", "docs/QWEN4MOE_*")   # the engine's documents: R6 only
 GENERATED_DIRS = ("bench/qwen4moe",)  # git-ignored output of make_tiny_gguf.py and q4oracle.py (directory walk only)
 
@@ -148,7 +162,12 @@ GENERATED_DIRS = ("bench/qwen4moe",)  # git-ignored output of make_tiny_gguf.py 
 ENGINE_LICENSE = "src/qwen4moe/LICENSE"
 ENGINE_LICENSE_COPIES = (ENGINE_LICENSE, "tests/qwen4moe/LICENSE", "tools/qwen4/LICENSE", "docs/qwen4moe/LICENSE")
 ENGINE_LICENSE_PATTERNS = ("src/qwen4moe/**", "tests/qwen4moe/**", "tools/qwen4/**", "tools/qwen4moe_*.py",
-                           "tools/test_qwen4moe_*.py", "docs/qwen4moe/**", "cmake/qwen4moe.cmake")
+                           "tools/test_qwen4moe_*.py", "docs/qwen4moe/**", "cmake/qwen4moe.cmake",
+                           # maya-nemochonk, added to Kestrel from upstream v1.2.35: the same attribution licence,
+                           # with its own Attribution Notice (Mistral 5 Nano, not Qwen4) - see the notice check below
+                           "src/nemochonk/**", "tests/nemochonk/**", "tools/nemochonk/**",
+                           "tools/nemochonk_*.py", "tools/test_setup_nemochonk.py", "cmake/nemochonk.cmake",
+                           "serve/nemochonk_vision.py")
 ENGINE_SPDX = "SPDX-License-Identifier: LicenseRef-Maya-Attribution-1.0"
 # (a real header line: the marker in a comment, as a source file carries it; a test fixture that spells the marker in a
 #  string is not a header)
@@ -1975,7 +1994,8 @@ def _loader_call(scope, node):
 def check_imports(repo, scan, texts, rep):
     std = stdlib_module_names()
     mods, pkgs = engine_python_modules(scan)
-    legacy_bare = {_base(r)[:-3] for r in repo.files if r.endswith(".py") and not repo.is_clean(r)}
+    legacy_bare = {_base(r)[:-3] for r in repo.files if r.endswith(".py") and not repo.is_clean(r)
+                   and not sibling_engine(r)}        # (a sibling engine's module names are not legacy names)
     integration = {}
 
     def allowed(name):
@@ -2225,7 +2245,9 @@ def check_copies(repo, scan, texts, styles, rep):
     renamed = {}
     for rule, what in (("R4", "legacy code"), ("R5", "the llama.cpp reference")):
         if rule == "R4":
-            corpus = [r for r in repo.files if not repo.is_clean(r) and r.split("/", 1)[0] not in CORPUS_EXCLUDED]
+            corpus = [r for r in repo.files if not repo.is_clean(r)
+                      and r.split("/", 1)[0] not in CORPUS_EXCLUDED
+                      and not sibling_engine(r)]
         else:
             corpus = [r for r in repo.files if any(_match(p, r) for p in REF_CORPUS) and not repo.is_clean(r)]
         hits, nfiles, nlines = {}, 0, 0
@@ -2411,7 +2433,12 @@ def base_changes(root, ref):
 
 def in_engine_licence_paths(rel):
     """True for a path the owner put under the engine's own licence: the engine paths (docs/qwen4moe and the
-    tools' scripts included), a wider set than the plan's clean set, which the guard's other rules scan."""
+    tools' scripts included), a wider set than the plan's clean set, which the guard's other rules scan.
+
+    The NemoChonk chat template is the exception: it is Mistral's own, under the Mistral 5 Ecosystem Open-Weight
+    License, not Maya's attribution licence, so it must not be swept into the engine's SPDX scope."""
+    if rel == "tools/nemochonk/chat_template.jinja":
+        return False
     return any(_match(p, rel) for p in ENGINE_LICENSE_PATTERNS)
 
 
@@ -2433,6 +2460,14 @@ def check_licences(repo, texts, rep, enforce=False):
         rep.note(f"licence: {ENGINE_LICENSE} is not in the tree: the licence checks (L1) are skipped")
         return
     want = repo.data(ENGINE_LICENSE)
+    if any(path.startswith("src/nemochonk/") for path in repo.files):
+        # maya-nemochonk's copies: one licence text, its own Attribution Notice (condition 4 names the work)
+        mistral = want.replace(b"Qwen4 engine by", b"Mistral 5 Nano engine by")
+        for rel in ("src/nemochonk/LICENSE", "tests/nemochonk/LICENSE", "tools/nemochonk/LICENSE"):
+            if rel not in repo.file_set or repo.data(rel) != mistral:
+                rep.add(LICENSE_RULE, rel, 0, "expected the same licence terms with the Mistral 5 Nano notice")
+            else:
+                lic["copies"].append(rel)
     for rel in ENGINE_LICENSE_COPIES[1:]:
         if rel not in repo.file_set:
             rep.add(LICENSE_RULE, rel, 0, f"the engine's licence copy is missing ({ENGINE_LICENSE} has it)")
