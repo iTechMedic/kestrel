@@ -110,6 +110,58 @@ class NemoChonkManifestAndDefaults(unittest.TestCase):
         self.assertNotIn("Qwen4 engine by Peasant Smith", src)
 
 
+class NemoChonkInThePicker(unittest.TestCase):
+    """The setup's model picker: rows and keys are read together by index, so a family in maya.FAMILIES whose row
+    this PC does not get has to drop its key - otherwise every row after it is one out, and picking Inkling 2 Small
+    sets up Inkling 2 Mini.  That is what adding this family did before the row existed: three other models' picker
+    tests failed, which is the only reason anyone noticed."""
+
+    def rows(self, backend, published=True, prev=None):
+        got = {}
+
+        def pick(title, intro, opts, default, yes, *x):
+            got.update(rows=[o[0] for o in opts], about={o[0]: o[2] for o in opts}, default=default)
+            return got.get("want", default)
+        a = SimpleNamespace(model=None, gguf_dir=None, draft=None, model_dir=None, yes=True, backend=backend)
+        with mock.patch.object(maya, "choose", pick), mock.patch.object(maya.S, "gpus", return_value=[]), \
+             mock.patch.object(maya, "nemochonk_published", lambda key=None: published):
+            fam = maya.choose_family(a, prev or {})
+        return got, fam
+
+    def test_a_hip_build_gets_the_row_last(self):
+        got, _ = self.rows("hip")
+        self.assertEqual(got["rows"][-1], maya.NEMOCHONK_SHOWN)
+        self.assertIn("EXPERIMENTAL", got["about"][maya.NEMOCHONK_SHOWN])
+        self.assertIn("AMD only", got["about"][maya.NEMOCHONK_SHOWN])
+
+    def test_the_row_answers_to_its_own_family(self):
+        got = self.rows("hip")[0]
+        want = {"want": len(got["rows"]) - 1}
+        a = SimpleNamespace(model=None, gguf_dir=None, draft=None, model_dir=None, yes=True, backend="hip")
+        with mock.patch.object(maya, "choose", lambda t, i, o, d, y, *x: want["want"]), \
+             mock.patch.object(maya.S, "gpus", return_value=[]), \
+             mock.patch.object(maya, "nemochonk_published", lambda key=None: True):
+            self.assertEqual(maya.choose_family(a, {}), "nemochonk")
+
+    def test_no_other_backend_is_offered_the_row(self):
+        for backend in ("cuda", "intel", None):   # (metal never reaches the picker at all: GLM only, no question)
+            got, _ = self.rows(backend)
+            self.assertNotIn(maya.NEMOCHONK_SHOWN, got["rows"], backend)
+            #  and nothing moved: Inkling 2 Mini is still the last row for a PC that gets no NemoChonk row
+            self.assertEqual(got["rows"][-1], maya.IK2_SHOWN, backend)
+
+    def test_a_pc_that_already_runs_it_keeps_the_row_off_amd(self):
+        #  set up before on the card it was built for: the row is there so a re-setup can keep it, and picking it
+        #  still says "nemochonk" - the row is not a promise that this PC can build it, which is check_pc's to say
+        got, _ = self.rows("hip", published=False, prev={"exe": "/b/maya-nemochonk",
+                                                          "installer": {"family": "nemochonk"}})
+        self.assertEqual(got["rows"][-1], maya.NEMOCHONK_SHOWN)
+
+    def test_unpublished_files_leave_it_out(self):
+        got, _ = self.rows("hip", published=False)
+        self.assertNotIn(maya.NEMOCHONK_SHOWN, got["rows"])
+
+
 class NemoChonkFrontendTemplate(unittest.TestCase):
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
@@ -428,7 +480,15 @@ class NemoChonkDeepSeekUntouched(unittest.TestCase):
         src = (ROOT / "maya.py").read_text(encoding="utf-8")
         self.assertIn("def write_config_ds4", src)
         self.assertIn("def set_up_ds4", src)
-        #  the nemochonk block is its own: it does not reach into DeepSeek's writers
-        block = src[src.index("# NemoChonk-Nano-95B-A7B-Preview"):src.index("QWEN4_HIDDEN = 2048")]
+        #  the nemochonk block is its own: from its own header to the dispatcher that follows every model's steps,
+        #  and nothing of DeepSeek's writers is inside it.  (The end anchor matters: an earlier one that landed
+        #  further down the file made the slice run through DeepSeek's own writer, and this then failed on code it
+        #  was there to exonerate.)
+        start = src.index("# NemoChonk-Nano-95B-A7B-Preview (the \"nemochonk\" family")
+        end = src.index("def set_up_and_serve(", start)
+        block = src[start:end]
+        self.assertGreater(len(block), 1000, "the slice found no NemoChonk block to read")
         self.assertNotIn("write_config_ds4", block)
         self.assertNotIn("set_up_ds4", block)
+        self.assertIn("def write_config_nemochonk", block)
+        self.assertIn("def set_up_nemochonk", block)

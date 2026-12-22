@@ -3543,6 +3543,18 @@ def choose_family(a, prev: dict) -> str:
     rows.append((IK2_SMALL_SHOWN, None, ik2_about(small=True)))
     rows.append((f"{IK2_SHOWN}", None, ik2_about()))
     keys = tuple(k for k in keys if k != "ik2") + ("ik2-small", "ik2",)   # (its row is the last)
+    # NemoChonk-Nano-95B-A7B-Preview (maya-nemochonk), last: its row on a HIP build once its files can be
+    # downloaded (nemochonk_published), or where it was set up before.  Kestrel offers it on AMD alone - check_pc
+    # turns every other backend away for this family, because nobody here has started Maya-L on one - and it is
+    # experimental, so it is never the recommended row.  Every family whose row this PC does not get must drop its
+    # key here: rows and keys are read together by index, and a key without a row shifts every row after it.
+    # (FAMILIES[1:] already put the key in, wherever its family sits among them; the row is the last one, so the
+    #  key has to move to the end with it - appending it where it stands would duplicate it and shift Ling's row and
+    #  both Inkling rows one out, which is what it did here before it was checked)
+    keys = tuple(k for k in keys if k != "nemochonk")
+    if default == "nemochonk" or (getattr(a, "backend", None) == "hip" and nemochonk_published()):
+        rows.append((NEMOCHONK_SHOWN, None, nemochonk_about()))
+        keys += ("nemochonk",)
     was53 = default == "glm" and bool(prev) and G53.config_is_glm_dsa(prev)
     was1214 = default == "deepseek" and bool(prev) and ds4_is_1214(Q.config_key(prev))
     xs1214 = ds4_maya_published("1214-maya-xs")
