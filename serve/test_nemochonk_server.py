@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: LicenseRef-Maya-Attribution-1.0
+# Project Maya - nemochonk
 """serve/test_nemochonk_server.py - the shared server's NemoChonk path, without an engine.
 
 What these pin are the three things that only show up when the real engine answers: the item that closes a
