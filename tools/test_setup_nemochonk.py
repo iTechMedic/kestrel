@@ -726,6 +726,16 @@ class NemoChonkEngineChoiceAndProbe(unittest.TestCase):
         self.assertEqual(cfg["exe"], str(exe), out)          # (the build folder's own engine, as always)
         self.assertIn("--mmproj", cfg["args"])
 
+    def test_setup_model_names_reach_the_nemochonk_setup(self):
+        # 0.3.2: --model nemochonk-maya-l normalized to the family's model name, and choose_family did not
+        # know that name: the CLI setup fell into the GLM branch and died naming a NemoChonk quant as a GLM one
+        a = SimpleNamespace(model="nemochonk-maya-l", gguf_dir=None, draft=None, mm3_quant=None, ds4_quant=None,
+                            qwen_quant=None, hy4_quant=None, qwen4moe_quant=None, nemochonk_quant=None,
+                            ik2_quant=None, ik2_small_auto=False)
+        self.assertIsNone(maya.model_option(a))
+        self.assertEqual(a.model, maya.NEMOCHONK)
+        self.assertEqual(maya.choose_family(a, {}), "nemochonk")
+
     def test_the_probe_answers_none_when_the_binary_is_missing_or_silent(self):
         self.assertIsNone(maya.nemochonk_engine_flags(self.root / "no-such-engine"))
         quiet = self.engine(self.root / "quiet", help_text="")
