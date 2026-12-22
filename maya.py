@@ -8796,11 +8796,12 @@ def server_command(cfg_path: Path, a) -> tuple:
     ik2 = config_family(cfg) == "ik2"                  # (maya-ik2 reads its GGUF itself: --model, no pack)
     ling = config_family(cfg) == "ling"                # (maya-ling too: --gguf, the file or its first shard)
     q4 = config_family(cfg) == "qwen4moe"              # (maya-qwen4moe too: --model, its GGUF read in place)
-    flag = (("--gguf" if metal else "--glm-pack") if config_family(cfg) == "glm" else "--model" if ik2 or q4 else
-            "--gguf" if ling else "--pack")            # (maya-ds4 and maya-mm3: --pack)
+    nem = config_family(cfg) == "nemochonk"            # (maya-nemochonk too: --model, its GGUF read in place)
+    flag = (("--gguf" if metal else "--glm-pack") if config_family(cfg) == "glm" else
+            "--model" if ik2 or q4 or nem else "--gguf" if ling else "--pack")   # (maya-ds4 and maya-mm3: --pack)
     pack = Path(args[args.index(flag) + 1]) if flag in args[:-1] else None       # (Metal: the first GGUF file)
     for p, what in ((Path(cfg.get("exe", "")), "the engine"),
-                    (pack, "the model's GGUF file" if metal or ik2 or ling or q4 else "the pack"),
+                    (pack, "the model's GGUF file" if metal or ik2 or ling or q4 or nem else "the pack"),
                     (Path(cfg.get("tokenizer", "")) / "vocab.json", "the tokenizer")):
         if p is None or not p.exists():
             fail(f"{cfg_path.name}: {what} is missing ({p})", f"run {ME} --setup to repair it")
@@ -8821,7 +8822,7 @@ def server_command(cfg_path: Path, a) -> tuple:
         for s in shard_set(pack):
             if not s.exists():
                 fail(f"{cfg_path.name}: the model's file {s.name} is missing ({s.parent})", f"run {ME} --setup to repair it")
-    src = None if metal or ik2 or q4 else pack_source(pack)
+    src = None if metal or ik2 or q4 or nem else pack_source(pack)
     if src is not None and src != EXL3_GGUF and all(s.exists() for s in shard_set(pack.parent / src)):
         why = pack_stale(pack, shard_set(pack.parent / src))
         if why is not None:

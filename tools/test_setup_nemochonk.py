@@ -8,7 +8,10 @@ and nc_main.cpp attribution notice. No GPU, no network.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -464,6 +467,74 @@ class NemoChonkConfigWritten(unittest.TestCase):
         self.assertNotIn("recommended", json.dumps(cfg))
         self.assertIn("EXPERIMENTAL", maya.nemochonk_about())
         self.assertTrue(maya.nemochonk_default_drafting({"backend": "hip", "gpus": [{}]}) in ("auto", "off"))
+
+
+class NemoChonkStartsFromItsConfig(unittest.TestCase):
+    """./kestrel.sh starting from maya-nemochonk-maya-l.json: server_command's file check has to look for
+    the GGUF maya-nemochonk reads in place (--model), not for a pack.  Before this test existed the check
+    asked every family not named in it for --pack, so a NemoChonk config - which carries --model - was
+    refused its own start with "the pack is missing (None)".  Phase 14A's runtime was launched through
+    serve/server.py directly, so only this start path could catch that."""
+
+    def setUp(self):
+        self._td = tempfile.TemporaryDirectory()
+        self.root = Path(self._td.name)
+
+    def tearDown(self):
+        self._td.cleanup()
+
+    def config(self):
+        tok = self.root / "tokenizer"
+        tok.mkdir()
+        (tok / "vocab.json").write_text("{}", encoding="utf-8")
+        exe = self.root / "maya-nemochonk"
+        exe.touch()
+        gguf = self.root / "NemoChonk-Nano-95B-A7B-Preview-Maya-L-MXFP4-00001-of-00002.gguf"
+        gguf.write_text("shard", encoding="utf-8")
+        cfg = {"exe": str(exe), "backend": "hip", "gpu": [0, 1], "tokenizer": str(tok),
+               "model_name": "nemochonk-nano-95b",
+               "installer": {"family": "nemochonk", "nemochonk_quant": "maya-l",
+                             "quant": "NemoChonk-Nano-95B-A7B-Preview-Maya-L"},
+               "args": ["--backend", "hip", "--model", str(gguf), "--max-context", "32768",
+                        "--kv", "auto", "--gpus", "0,1", "--ram-gb", "29", "--drafting", "auto"]}
+        path = self.root / "maya-nemochonk-maya-l.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        return path, gguf
+
+    def start(self, path):
+        a = SimpleNamespace(parallel=None, port=None, host=None, api_key=None, gpus=None, gpu=None, yes=True)
+        quiet = [mock.patch.object(maya, n, return_value=None) for n in ("select_build_backend", "refresh_engine",
+                                                                           "rename_programs", "refresh_mixed_builds")]
+        with contextlib.ExitStack() as st:
+            for p in quiet:
+                st.enter_context(p)
+            for n in ("speed_calibration", "prefill_calibration", "link_calibration"):
+                st.enter_context(mock.patch.object(maya, n, side_effect=AssertionError("no calibration")))
+            st.enter_context(mock.patch.dict(os.environ, {"INVOCATION_ID": "x"}))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                try:
+                    got = maya.server_command(path, a)
+                except SystemExit as e:
+                    got = e
+            return got, buf.getvalue()
+
+    def test_the_config_starts_and_its_file_is_named_as_a_gguf(self):
+        path, _ = self.config()
+        got, out = self.start(path)
+        self.assertNotIsInstance(got, SystemExit, out)
+        self.assertNotIn("the pack is missing", out)
+        cmd, env, info = got
+        self.assertEqual(cmd[1:3], [str(maya.ROOT / "serve" / "server.py"), "--engine"])
+        self.assertEqual(cmd[cmd.index("--config") + 1], str(path))
+        self.assertEqual(info["model"], "nemochonk-nano-95b")
+
+    def test_a_missing_gguf_is_said_as_a_gguf(self):
+        path, gguf = self.config()
+        gguf.unlink()
+        got, out = self.start(path)
+        self.assertIsInstance(got, SystemExit)
+        self.assertIn("the model's GGUF file is missing", out)       # (not "the pack is missing")
 
 
 class NemoChonkDeepSeekUntouched(unittest.TestCase):
