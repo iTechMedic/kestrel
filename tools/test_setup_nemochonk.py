@@ -736,6 +736,19 @@ class NemoChonkEngineChoiceAndProbe(unittest.TestCase):
         self.assertEqual(a.model, maya.NEMOCHONK)
         self.assertEqual(maya.choose_family(a, {}), "nemochonk")
 
+    def test_the_ablation_step_survives_a_family_without_a_direction(self):
+        # 0.3.2: the NemoChonk setup died at its last step - fetch_ablate_direction asked ABLATE_DIRECTIONS for
+        # a family that publishes no direction (the engine takes --ablate; nothing is published for it yet)
+        cfg = {"exe": str(self.root / "maya-nemochonk"), "args": ["--backend", "hip"],
+               "installer": {"family": "nemochonk"}}
+        path = self.root / "maya-nemochonk-maya-l.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            maya.ablate_step(path, "nemochonk", self.root / "models", SimpleNamespace(ablation=None))
+        got = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(got["installer"]["ablate"], "none")     # (recorded: a setup again tries once more)
+        self.assertNotIn("ablate", got)
+
     def test_the_probe_answers_none_when_the_binary_is_missing_or_silent(self):
         self.assertIsNone(maya.nemochonk_engine_flags(self.root / "no-such-engine"))
         quiet = self.engine(self.root / "quiet", help_text="")

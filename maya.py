@@ -6302,7 +6302,11 @@ def ablate_direction_check(path: Path, model: str) -> str:
 
 def fetch_ablate_direction(key: str, models: Path) -> Path | None:
     """The model's direction file from its own repo into <models>/refusal-directions/ (again each setup: a refit
-    replaces it), or the copy from an earlier setup when the download fails; None when there is neither."""
+    replaces it), or the copy from an earlier setup when the download fails; None when there is neither - which
+    includes a family that has no direction published at all (nemochonk's engine takes --ablate; nothing is
+    published for it yet: the setup records "none", and a direction added to ABLATE_DIRECTIONS is picked up)."""
+    if key not in ABLATE_DIRECTIONS:
+        return None
     model, repo = ABLATE_DIRECTIONS[key]
     name = model + "-refusal-direction.gguf"
     dst = models / ABLATE_DIR / name
