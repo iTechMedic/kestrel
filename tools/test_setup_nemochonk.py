@@ -502,22 +502,21 @@ class NemoChonkStartsFromItsConfig(unittest.TestCase):
         return path, gguf
 
     def start(self, path):
+        #  the same four housekeeping steps server_command takes on every start are silenced here, the three
+        #  calibrations it may want to run are refused (an unattended start runs none), and its own output is
+        #  captured - a SystemExit from the file check is a result here, not a crash of the test
         a = SimpleNamespace(parallel=None, port=None, host=None, api_key=None, gpus=None, gpu=None, yes=True)
-        quiet = [mock.patch.object(maya, n, return_value=None) for n in ("select_build_backend", "refresh_engine",
-                                                                           "rename_programs", "refresh_mixed_builds")]
-        with contextlib.ExitStack() as st:
-            for p in quiet:
-                st.enter_context(p)
-            for n in ("speed_calibration", "prefill_calibration", "link_calibration"):
-                st.enter_context(mock.patch.object(maya, n, side_effect=AssertionError("no calibration")))
+        buf = io.StringIO()
+        with contextlib.ExitStack() as st, contextlib.redirect_stdout(buf):
+            for n in ("select_build_backend", "refresh_engine", "rename_programs", "refresh_mixed_builds"):
+                st.enter_context(mock.patch.object(maya, n, return_value=None))
             st.enter_context(mock.patch.dict(os.environ, {"INVOCATION_ID": "x"}))
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                try:
-                    got = maya.server_command(path, a)
-                except SystemExit as e:
-                    got = e
-            return got, buf.getvalue()
+            for n in ("speed_calibration", "prefill_calibration", "link_calibration"):        # must not run
+                st.enter_context(mock.patch.object(maya, n, side_effect=AssertionError("no calibration")))
+            try:
+                return maya.server_command(path, a), buf.getvalue()
+            except SystemExit as e:
+                return e, buf.getvalue()
 
     def test_the_config_starts_and_its_file_is_named_as_a_gguf(self):
         path, _ = self.config()
