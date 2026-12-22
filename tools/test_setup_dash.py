@@ -524,6 +524,17 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         out = text(D.loading(self.watch([], gpus=(1, 0)), 80, names, mem))
         self.assertLess(out.index("GPU 1 · Radeon 8060S"), out.index("GPU 0 · Radeon AI PRO R9700"))
 
+    def test_a_single_card_pc_shows_its_reading(self):
+        # a one-card server: /metrics sends the flat gpu_* readings with no gpus list (inkling on the rig's
+        # R9700 alone did exactly this) - the box must still show the card by name with its memory
+        m = {"hardware": {"gpu_mem_used": 25 * 2**30, "gpu_mem_total": 32 * 2**30},
+             "hardware_static": {"gpu_name": "AMD Radeon AI PRO R9700", "gpu_count": 1}}
+        self.assertEqual(D.gpu_names(m), {"": D.short_name("AMD Radeon AI PRO R9700")})
+        self.assertEqual(D.gpu_mem(m), {"": (25 * 2**30, 32 * 2**30)})
+        out = text(D.loading(self.watch([], gpus=(0,)), 80, D.gpu_names(m), D.gpu_mem(m)))
+        self.assertIn("GPU 0 · Radeon AI PRO R9700", out)
+        self.assertIn("25.0 of 32 GB in use", out)
+
     def test_no_memory_rows_before_the_server_answers(self):
         self.assertNotIn("in use", text(D.loading(self.watch([]), 80)))
 

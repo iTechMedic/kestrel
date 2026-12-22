@@ -295,9 +295,14 @@ def gpu_mem(m) -> dict:
     (a UMA helper is one row, not its shared RAM twice).  The loading box shows these while an engine that
     reports no loading share loads: measured memory, never presented as a share of the load."""
     out = {}
-    for g in ((m or {}).get("hardware") or {}).get("gpus") or []:
+    hw = (m or {}).get("hardware") or {}
+    for g in hw.get("gpus") or []:
         if g.get("mem_used") is not None:
             out[g.get("index")] = (g.get("mem_used"), g.get("mem_total"))
+    if not out and hw.get("gpu_mem_used") is not None and hw.get("gpu_mem_total") is not None:
+        # a one-card server: /metrics sends the flat gpu_* readings, which are of the engine's own card -
+        # keyed "" and read against the start's one GPU by the loading box
+        out[""] = (hw.get("gpu_mem_used"), hw.get("gpu_mem_total"))
     return out
 
 
@@ -306,6 +311,9 @@ def gpu_names(m) -> dict:
     its short name} from /metrics, or {} before the first reading."""
     hw, st = (m or {}).get("hardware") or {}, (m or {}).get("hardware_static") or {}
     cards, names = hw.get("gpus") or [], (st.get("gpu_name") or "").split(" + ")
+    if not cards and st.get("gpu_count") == 1 and hw.get("gpu_mem_total") is not None:
+        # a one-card server: the flat gpu_* readings are of the engine's own card, and the static name its one
+        return {"": short_name(names[0])} if len(names) == 1 and names[0] not in ("", "?") else {}
     if len(names) != len(cards):
         return {}
     return {str(g.get("index")): short_name(n) for g, n in zip(cards, names) if n and n != "?"}
@@ -440,8 +448,8 @@ def loading(w: LoadWatch, width: int, names=None, mem=None):
     def gpu(k):
         if k >= n:
             return f"part {k + 1}"
-        name = names.get(str(w.gpus[k]))
-        return f"GPU {w.gpus[k]}" + (f" · {name}" if name else "")
+        name = names.get(str(w.gpus[k])) or (names.get("") if n == 1 else None)   # (a one-card server names its flat
+        return f"GPU {w.gpus[k]}" + (f" · {name}" if name else "")                 #  readings without an index)
     now = [k for k in sorted(parts) if parts[k][0] < parts[k][1]]   # (the GPU warming now; before it starts: the next)
     if getattr(w, "measuring", False):                  # (Hy4-Flash's first start on this PC, before it is ready)
         left = getattr(w, "measure_left", None)
@@ -515,7 +523,9 @@ def loading(w: LoadWatch, width: int, names=None, mem=None):
         head.add_row(mark, Group(*side[:3]))
         out = [head]
         rows = [Text.assemble((gpu(k) + "  ", INK), (gb(used), INK), (f" of {gb(whole, 0)} GB in use", MUTED))
-                for k in range(n) for used, whole in [dict(mem or {}).get(w.gpus[k], (None, None))]
+                for k in range(n)
+                for used, whole in [(dict(mem or {}).get(w.gpus[k]) or
+                                     (dict(mem or {}).get("") if n == 1 else None) or (None, None))]
                 if used is not None]
         if rows:
             out += [Text("")] + rows
