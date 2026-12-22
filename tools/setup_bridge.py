@@ -17,6 +17,7 @@ from concurrent.futures import Future
 from pathlib import Path
 
 TAIL = 40                                               # the output lines a summary keeps of a step that stopped
+SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"                       # the screen's spinner (setup_tui's card, setup_dash's loading box)
 # the GLM engine's start, in its log: each GPU's expert tiers warmed up in turn - "glm fast: CUDA2 warming the expert
 # tiers 40% (5.4 of 13.4 GB, 11 s)", then "glm fast: CUDA2 tiers warm: 1152 experts (13.4 GB) in 29 s"; (Kestrel)
 # maya-hy4 says its routed experts' load in the same words ("maya-hy4: CUDA0 warming the expert tiers ...")
@@ -29,6 +30,19 @@ MEASURE_LEFT = re.compile(r"measuring this PC: \d+ of \d+ choices done in \d+ s 
 CHOICES = re.compile(r"measuring this PC: (\d+) of (\d+) choices done")
 TRIAL = re.compile(r"drafting trial: (.+?) ([\d.]+) tokens/s \(\d+ tokens; load \d+ s; (\d+) of (\d+) routed experts")
 TRIAL_NO = re.compile(r"drafting trial: (.+?) does not load beside this start")
+# The stages of a start, as the engines themselves say them: the loading box shows the last one it has seen, which
+# is what an engine without per-GPU warm-up lines (NemoChonk, MiniMax, Inkling, Ling, Qwen4 MoE) still tells the
+# user where the start is.  Anchors are the engines' own words, not a guess: a line that says nothing of the start
+# sets nothing.  (maya-ds4, GLM and maya-hy4 measure each GPU's share instead - the WARMING lines above.)
+STAGES = (
+    (re.compile(r"PLE on|expert arena:"), "loading the experts into RAM and locking part of them for the GPU"),
+    (re.compile(r"\bloading \d+ experts"), "reading the experts into RAM and VRAM"),        # (maya-ds4's own words)
+    (re.compile(r"expert cache \d+ slots"), "filling the GPU's expert cache"),
+    (re.compile(r"rhelper connected"), "connecting the helper GPU"),                        # (maya-nemochonk)
+    (re.compile(r"loaded in [\d.]+ s, \d+ of \d+ experts in VRAM"),                          # (maya-mm3)
+     "the experts are loaded: the engine's last checks"),
+    (re.compile(r"session is up|backend .*: .*; ready in [\d.]+ s"), "the engine's last checks - almost ready"),
+)
 
 
 def measure_said(line: str) -> str:
@@ -94,8 +108,11 @@ class LoadWatch:
         self.reset()
 
     def reset(self) -> None:
-        """A start (or a reload) begins: nothing warm yet."""
+        """A start (or a reload) begins: nothing warm yet, nothing confirmed, the spinner at its first frame."""
         self.parts, self.t0 = {}, time.monotonic()      # the part's number -> [GB warm, GB in all]
+        self.stage = None                               # the last start stage the log confirmed (plain words)
+        self.measured = False                           # a WARMING/WARMED line was seen: the share is measured
+        self.tick = 0                                   # the loading box's spinner frame (one read = one second)
         self.measuring = False                          # (maya-hy4's first start on a PC: its choices measured once -
         self.measure_left = None                        #  what, in plain words; the seconds left, at this PC's pace)
         self.hy4 = False                                # (Kestrel) maya-hy4's log: its drafting trials beside the GPUs
@@ -113,9 +130,14 @@ class LoadWatch:
             return
         cut = chunk.rfind(b"\n") + 1
         self.pos += cut
+        self.tick += 1                                  # (the box draws on every read: the spinner moves with it)
         for line in chunk[:cut].decode("utf-8", "replace").splitlines():
             if line.startswith("maya-hy4"):
                 self.hy4 = True
+            for pat, said in STAGES:                    # (the latest stage the log confirms; none it does not)
+                if pat.search(line):
+                    self.stage = said
+                    break
             if m := TRIAL.search(line):
                 self.trials.append((m.group(1), float(m.group(2)), int(m.group(3)), int(m.group(4))))
                 self.parts = {}                         # (the trial's load is over: the next load's GPU rows anew)
@@ -126,8 +148,10 @@ class LoadWatch:
                 self.choices = (int(m.group(1)), int(m.group(2)))
             if m := WARMING.search(line):
                 self.parts[int(m.group(2))] = [float(m.group(3)), float(m.group(4))]
+                self.measured = True
             elif m := WARMED.search(line):
                 self.parts[int(m.group(2))] = [float(m.group(3))] * 2
+                self.measured = True
             elif "measuring this PC once, before the first answer" in line:
                 self.measuring, self.measure_left, self.choices = measure_said(line), None, None
             elif m := MEASURE_LEFT.search(line):

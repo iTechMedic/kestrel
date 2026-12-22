@@ -27,7 +27,7 @@ from textual.containers import Center, Horizontal, Vertical
 from textual.widgets import OptionList, RichLog, Static
 from textual.widgets.option_list import Option
 
-from setup_bridge import TAIL, Bridge, curl_meter, describe
+from setup_bridge import TAIL, SPIN, Bridge, curl_meter, describe
 from setup_dash import Dashboard
 from setup_look import (ACCENT, ACCENT_TEXT, DANGER, EDGE, FAINT, INK, LINE, MUTED, OK, OK_TEXT, SETUP_CSS, THEME,
                         TINT, Card, Output, StopScreen, clock, hints, serving_card, setup_card, splash, styled, title)
@@ -56,7 +56,6 @@ def health_ok(api: str) -> bool:
 
 
 DONE = re.compile(r"\] done: (\d+) tokens in [\d.]+ s \(([\d.]+) tok/s\)")   # the server, after an answer
-SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 DRAIN_S, IDLE_DRAIN_S = 0.05, 0.25                        # the setup's events: looked for this often / when quiet
 TICK_S, IDLE_TICK_S = 0.12, 1.0                        # the card's timer: a spinner moving / only seconds counting
 NINJA = re.compile(r"\[(\d+)/(\d+)\] ")               # ninja's "[412/1033] Building CUDA object ..."

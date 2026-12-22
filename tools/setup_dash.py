@@ -17,7 +17,7 @@ from textual.app import ComposeResult
 from textual.containers import Center, Horizontal, VerticalScroll
 from textual.widgets import Static
 
-from setup_bridge import LoadWatch
+from setup_bridge import SPIN, LoadWatch
 from setup_look import (ACCENT, ACCENT2, ACCENT_TEXT, DANGER, FAINT, INFO_TEXT, INK, INK_SOFT, MUTED, OK, QUADRANTS,
                         WARN, Card, bar, clock, gradient, mix, title)
 
@@ -290,6 +290,17 @@ def short_name(name: str) -> str:
     return name.replace(" Graphics", "").strip()
 
 
+def gpu_mem(m) -> dict:
+    """{a GPU's index: (GB in use, GB in all)} from /metrics - the cards' own readings, each physical card once
+    (a UMA helper is one row, not its shared RAM twice).  The loading box shows these while an engine that
+    reports no loading share loads: measured memory, never presented as a share of the load."""
+    out = {}
+    for g in ((m or {}).get("hardware") or {}).get("gpus") or []:
+        if g.get("mem_used") is not None:
+            out[g.get("index")] = (g.get("mem_used"), g.get("mem_total"))
+    return out
+
+
 def gpu_names(m) -> dict:
     """{a GPU's index as the server numbers it (HIP's / CUDA's, as the engine's CUDA<n> and the start's GPU list):
     its short name} from /metrics, or {} before the first reading."""
@@ -419,9 +430,10 @@ def banners(m: dict, fails: int) -> Text:
     return Text("\n").join(Text.assemble(("! ", f"bold {tone}"), (msg, tone)) for msg, tone in out)
 
 
-def loading(w: LoadWatch, width: int, names=None):
+def loading(w: LoadWatch, width: int, names=None, mem=None):
     """The box while the model loads: the share in big, what the engine does now, the time, and each GPU's part.
-    names: gpu_names() of the latest /metrics - each GPU then shown by name too ("GPU 1 · Radeon 8060S")."""
+    names: gpu_names() of the latest /metrics - each GPU then shown by name too ("GPU 1 · Radeon 8060S").
+    mem: gpu_mem() of the same - shown only while no share is measured, as the PC's own memory readings."""
     frac, took = w.fraction(), time.monotonic() - w.t0
     n, parts, names = len(w.gpus), w.parts, names or {}
 
@@ -439,7 +451,8 @@ def loading(w: LoadWatch, width: int, names=None):
         what = (f"measuring this PC once, {w.measuring if isinstance(w.measuring, str) else 'its choices'}" +
                 (f" ({so_far})" if so_far else "") + " - the next starts skip this")
     elif not parts:
-        what = "reading the model's weights"
+        what = w.stage or "reading the model's weights"     # (the last stage the log confirmed; engines that
+        #  confirm nothing honestly stay here while the spinner turns)
     elif len(parts) >= n and not now:
         what = "the engine's last checks - almost ready"
     else:
@@ -489,6 +502,26 @@ def loading(w: LoadWatch, width: int, names=None):
             [Group(*side[:3])]
         return Group(*top, *((Text(""), gpu_rows()) if parts else ()), *((Text(""), rows) if rows.rows else ()),
                      Text(""), note)
+    if not parts:
+        # an engine whose log tells no measurable share (NemoChonk, MiniMax, Inkling, Ling, Qwen4 MoE - and every
+        # engine before its first GPU line): the spinner, the last stage the log confirmed, the time and the
+        # cards' own memory readings.  Never a 0% that sits there until the engine is ready.
+        spin = SPIN[getattr(w, "tick", 0) % len(SPIN)]
+        head = Table.grid(padding=(0, 4))
+        head.add_column(no_wrap=True)
+        head.add_column()
+        mark = Text("\n").join([Text.assemble((spin, f"bold {ACCENT}"), (" loading", f"bold {INK}")),
+                                Text("no share reported", f"italic {MUTED}"), Text(""), Text("")])
+        head.add_row(mark, Group(*side[:3]))
+        out = [head]
+        rows = [Text.assemble((gpu(k) + "  ", INK), (gb(used), INK), (f" of {gb(whole, 0)} GB in use", MUTED))
+                for k in range(n) for used, whole in [dict(mem or {}).get(w.gpus[k], (None, None))]
+                if used is not None]
+        if rows:
+            out += [Text("")] + rows
+        out += [Text(""), Text("This engine reports no loading share: the time and the memory are measured, "
+                               "the share is not.", f"italic {MUTED}")]
+        return Group(*out)
     return Group(head_of(frac), Text(""), bar(frac, width), Text(""), gpu_rows(), Text(""), note)
 
 
@@ -563,7 +596,8 @@ class Dashboard(VerticalScroll):
             self.load.read()
             self.query_one("#dash-banner").display = False
             width = min(84, self.size.width - 12)
-            self.query_one("#dash-load", Static).update(loading(self.load, width, gpu_names(self.metrics)))
+            self.query_one("#dash-load", Static).update(
+                loading(self.load, width, gpu_names(self.metrics), gpu_mem(self.metrics)))
             return
         m = self.metrics
         if m is None or (m is self.drawn and self.fails < 3):

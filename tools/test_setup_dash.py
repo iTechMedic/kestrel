@@ -438,6 +438,114 @@ class Loading(unittest.TestCase):
         self.assertIn("Reading the model's weights", text(D.loading(w, 80)))
 
 
+class LoadingWithoutAMeasuredShare(unittest.TestCase):
+    """The engines whose log says no GLM-shaped per-GPU warm-up (NemoChonk, MiniMax, Inkling, Ling, Qwen4 MoE -
+    and every engine before its first GPU line): the existing loading box keeps its layout and branding but
+    never sits at a static 0% - it shows the spinner, the last stage the log actually confirmed, the elapsed
+    time and the cards' own memory from /metrics.  Measured, confirmed and unmeasured stay told apart."""
+
+    NC_HELPER = ("maya-nemochonk: rhelper connected: 3071 VRAM exps (12.10 GiB) on /dev/kfd (mode=ipc, "
+                 "pinned=1, mapped=0)")
+
+    def watch(self, lines, gpus=(0, 1), vram=None, seed=""):
+        log = Path(tempfile.mkdtemp()) / "maya-nemochonk-maya-l.log"
+        # what stood in the log when the start began is never read: an older engine session's lines - even one
+        # that names a stage - must not carry into this start
+        log.write_text(seed, encoding="utf-8")
+        w = D.LoadWatch(str(log), list(gpus), vram)
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("".join(line + "\n" for line in lines))
+        w.read()
+        return w
+
+    def test_no_static_zero_percent_and_an_honest_note(self):
+        w = self.watch([])
+        out = text(D.loading(w, 60))
+        self.assertIn("Reading the model's weights", out)
+        self.assertIn("so far", out)
+        self.assertIn("no share reported", out)
+        self.assertIn("the time and the memory are measured, the share is not", out)
+        self.assertNotIn(D.big("0%")[0].rstrip(), out)         # (the defect: a 0% that never moved until ready)
+        self.assertNotIn("waiting", out)                        # (no GPU rows for an engine that reports no parts)
+
+    def test_the_spinner_turns_while_the_engine_is_quiet(self):
+        w = self.watch([])
+        first = text(D.loading(w, 60))
+        w.read()
+        w.read()                                                # two more draws of the same quiet log
+        self.assertEqual(w.tick, 3)                             # (the watch read once in the fixture, twice here)
+        self.assertNotEqual(first, text(D.loading(w, 60)))      # (the box moves: nothing frozen)
+
+    def test_the_stages_the_engines_actually_say(self):
+        w = self.watch([self.NC_HELPER])                        # (maya-nemochonk)
+        self.assertEqual(w.stage, "connecting the helper GPU")
+        self.assertIn("Connecting the helper GPU", text(D.loading(w, 60)))
+        w = self.watch(["maya-mm3: loaded in 41.3 s, 12096 of 14336 experts in VRAM, 47.2 GB pinned pool"])
+        self.assertIn("The experts are loaded", text(D.loading(w, 60)))          # (maya-mm3)
+        w = self.watch(["maya-nemochonk: session is up (serve, context 32768)"])
+        self.assertIn("almost ready", text(D.loading(w, 60)))
+        w = self.watch(["glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)"])
+        self.assertTrue(w.measured)                             # (DeepSeek and GLM keep the measured path)
+
+    def test_a_stage_line_from_an_older_session_does_not_carry_over(self):
+        w = self.watch([], seed="maya-nemochonk: session is up (serve, context 32768)\n")
+        self.assertIsNone(w.stage)
+
+    def test_a_measured_engine_is_rendered_exactly_as_before(self):
+        # (DeepSeek's lines, GLM's shape: the big share, the GPU rows, the bar - and none of the indeterminate box)
+        w = self.watch(["glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)"], gpus=(0, 1))
+        out = text(D.loading(w, 60, {"0": "Radeon AI PRO R9700"}, {0: (29 * 2**30, 32 * 2**30)}))
+        self.assertIn(D.big("25%")[0].rstrip(), out)             # (10 of about 40 GB: the share as it was)
+        self.assertIn("waiting", out)                            # (the second GPU's row, as always)
+        self.assertNotIn("no share reported", out)
+        self.assertNotIn("in use", out)                          # (no memory rows where a share is measured)
+
+    def test_the_first_warming_line_switches_the_box_to_the_measured_share(self):
+        w = self.watch([])                                       # (spinner)
+        self.assertIn("no share reported", text(D.loading(w, 60)))
+        with open(w.path, "a", encoding="utf-8") as f:
+            f.write("glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)\n")
+        w.read()
+        out = text(D.loading(w, 60))
+        self.assertIn(D.big("25%")[0].rstrip(), out)
+        self.assertNotIn("no share reported", out)
+
+    def test_the_cards_memory_shows_while_no_share_is_measured(self):
+        # the rig's shape: R9700 leading (index 0), the 8060S helper (index 1) holding experts in shared memory;
+        # bytes as /metrics sends them; each physical card once, never its shared RAM counted beside it
+        mem = {0: (14 * 2**30, 32 * 2**30), 1: (98 * 2**30, 133 * 2**30)}
+        names = {"0": "Radeon AI PRO R9700", "1": "Radeon 8060S"}
+        out = text(D.loading(self.watch([]), 80, names, mem))
+        self.assertIn("GPU 0 · Radeon AI PRO R9700", out)
+        self.assertIn("14.0 of 32 GB in use", out)
+        self.assertIn("GPU 1 · Radeon 8060S", out)
+        self.assertIn("98.0 of 133 GB in use", out)
+        # a different device order: the rows follow the engine's parts, each with its own card's reading
+        out = text(D.loading(self.watch([], gpus=(1, 0)), 80, names, mem))
+        self.assertLess(out.index("GPU 1 · Radeon 8060S"), out.index("GPU 0 · Radeon AI PRO R9700"))
+
+    def test_no_memory_rows_before_the_server_answers(self):
+        self.assertNotIn("in use", text(D.loading(self.watch([]), 80)))
+
+    def test_reset_clears_the_stage_the_share_and_the_spinner(self):
+        w = self.watch([self.NC_HELPER, "glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)"])
+        self.assertTrue(w.measured)
+        w.reset()                                                # (a reload, a restart: from nothing again)
+        self.assertIsNone(w.stage)
+        self.assertFalse(w.measured)
+        self.assertEqual(w.tick, 0)
+        self.assertEqual(w.parts, {})
+        self.assertEqual(w.fraction(), 0.0)
+
+    def test_malformed_log_lines_never_break_the_box(self):
+        w = self.watch([])
+        with open(w.path, "ab") as f:
+            f.write(b"\x80\x81 not utf-8 \x00 and no stage\n\xff\xfe\n")
+        w.read()                                                 # (decodes with replace: no exception)
+        self.assertIsNone(w.stage)
+        self.assertIn("so far", text(D.loading(w, 60)))          # (and the box still renders)
+
+
 @unittest.skipIf(T is None, "Textual is not installed (./maya.sh --setup installs it)")
 class Start(unittest.IsolatedAsyncioTestCase):
     """./maya.sh on an installed Maya: the real engine (server.py --engine maya) on the screen - its dashboard and
