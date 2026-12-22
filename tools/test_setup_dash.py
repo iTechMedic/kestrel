@@ -484,6 +484,12 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         self.assertIn("The experts are loaded", text(D.loading(w, 60)))          # (maya-mm3)
         w = self.watch(["maya-nemochonk: session is up (serve, context 32768)"])
         self.assertIn("almost ready", text(D.loading(w, 60)))
+        # (maya-ds4 on this rig's shape: the experts stay read in place, the helper's pool fills - its own words)
+        w = self.watch(["ds4: helper CUDA1 holds 13098 experts (93.5 of 98.0 GB): 100.0% of the routing the layer "
+                        "devices' VRAM leaves over, by the profile (each layer's share)"])
+        self.assertIn("Filling the helper GPU's expert pool", text(D.loading(w, 60)))
+        w = self.watch(["ds4: helper CUDA1: 13098 experts in (93.5 GB); RAM available 34.2 GB"])
+        self.assertIn("The experts are loaded", text(D.loading(w, 60)))
         w = self.watch(["glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)"])
         self.assertTrue(w.measured)                             # (DeepSeek and GLM keep the measured path)
 

@@ -37,6 +37,8 @@ TRIAL_NO = re.compile(r"drafting trial: (.+?) does not load beside this start")
 STAGES = (
     (re.compile(r"PLE on|expert arena:"), "loading the experts into RAM and locking part of them for the GPU"),
     (re.compile(r"\bloading \d+ experts"), "reading the experts into RAM and VRAM"),        # (maya-ds4's own words)
+    (re.compile(r"helper CUDA\d+ holds \d+ experts"), "filling the helper GPU's expert pool"),   # (maya-ds4, rig)
+    (re.compile(r"helper CUDA\d+: \d+ experts in \("), "the experts are loaded"),                # (the pool is full)
     (re.compile(r"expert cache \d+ slots"), "filling the GPU's expert cache"),
     (re.compile(r"rhelper connected"), "connecting the helper GPU"),                        # (maya-nemochonk)
     (re.compile(r"loaded in [\d.]+ s, \d+ of \d+ experts in VRAM"),                          # (maya-mm3)
