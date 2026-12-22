@@ -310,6 +310,14 @@ class NemoChonkRamTier(unittest.TestCase):
             self.assertEqual(a[a.index("--ram-gb") + 1], want, given)
             self.assertRegex(a[a.index("--ram-gb") + 1], r"^[0-9]+$", given)
 
+    def test_the_launcher_adds_serve_not_the_config(self):
+        #  Kestrel's launcher prepends --serve; a config that also carries it starts the engine as
+        #  `--serve --serve ...`, which is what /proc/<pid>/cmdline then shows
+        a = maya.nemochonk_platform_args({"backend": "hip", "gpus": [self.R9700]},
+                                         Path("/m/s-00001-of-00002.gguf"), 32768, "auto", "auto")
+        self.assertNotIn("--serve", a)
+        self.assertEqual(a[:2], ["--backend", "hip"])
+
     def test_no_tier_no_flag(self):
         a = maya.nemochonk_platform_args({"backend": "hip", "gpus": [self.R9700]},
                                          Path("/m/s-00001-of-00002.gguf"), 32768, "auto", "auto", ram_gb=None)

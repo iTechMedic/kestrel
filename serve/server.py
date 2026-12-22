@@ -5862,7 +5862,8 @@ class Service:
         """Yields ("event", Event) as text arrives, then ("done", {"finish": .., "completion_tokens": ..}).  Inkling 2's
         hidden thinking (prepare: a picture with thinking off, IK2_HIDDEN_THINK) has its reasoning events left out."""
         answer = self._answer(ids, thinking, tools, max_new, sampling, cancel)
-        if getattr(self.template, "deepseek", False) and self.think_end_id is not None:
+        if (getattr(self.template, "deepseek", False) or getattr(self.template, "nemochonk", False)) and \
+                self.think_end_id is not None:
             answer = reclose_as_reasoning(answer)      # (its THINK_CLOSED items: #1392)
         if getattr(self.template, "inkling", False) and (sampling or {}).get("_prefill") == IK2_HIDDEN_THINK:
             return without_reasoning(answer)
@@ -7937,7 +7938,9 @@ def make_handler(svc: Service):
                     if getattr(svc.template, "forced_thinking", False):
                         rec["reasoning_effort"] = QWEN_EFFORT.get(rec["reasoning_effort"], rec["reasoning_effort"])
                     if getattr(svc.template, "hy4", False) or getattr(svc.template, "ling", False) or \
-                            getattr(svc.template, "qwen4", False):   # (none / high; Qwen4: none / low / high / max)
+                            getattr(svc.template, "qwen4", False) or \
+                            getattr(svc.template, "nemochonk", False):   # (none / high; Qwen4 and NemoChonk: the
+                                                                         #  template's own words)
                         rec["reasoning_effort"] = svc.template.effort_shown(svc.default_effort) or \
                             rec["reasoning_effort"]
                 # Hy4-flash alone: its two levels (the page offers these and no others)
@@ -9419,6 +9422,13 @@ def main() -> int:
                                             picture_dir("maya-qwen4moe-pictures-"), Vision.load)
             print(f"[maya] images: Qwen4's vision tower runs in the engine, on the CPU, up to {vision.g.max_pixels} "
                   f"pixels ({vision.g.max_tokens} tokens) a picture; nothing of it is kept on a GPU", flush=True)
+        elif vision is None and not vcfg and engine.info.get("vision") == "nemochonk":
+            # NemoChonk (maya-nemochonk): its Pixtral tower runs in the engine, on demand - nothing of it is
+            # resident on a card, which is why the engine, not the server, is the one that says it can read pictures
+            vision = nemochonk_vision.Vision(nemochonk_vision.Geometry.from_info(engine.info),
+                                             picture_dir("maya-nemochonk-pictures-"), Vision.load)
+            print(f"[maya] images: NemoChonk's vision tower runs in the engine on demand (0 MiB resident), up to "
+                  f"{vision.g.max_size}x{vision.g.max_size} ({vision.g.max_tokens} tokens) a picture", flush=True)
         elif vision is None and not vcfg and engine.info.get("vision") == "off":
             # (DeepSeek-V4.1: its tower did not load - the engine's NOTE line above says why; no pictures offered)
             print("[maya] images: OFF - pictures are refused until the vision tower loads (see the line above)",
@@ -9471,7 +9481,9 @@ def main() -> int:
         if getattr(svc.template, "forced_thinking", False):   # (CYBER-FROST: Qwen's words, low / medium / xhigh)
             level = QWEN_EFFORT.get(level, level)
         if getattr(svc.template, "hy4", False) or getattr(svc.template, "ling", False) or \
-                getattr(svc.template, "qwen4", False):   # (Hy4-flash, Ling: none / high; Qwen4: none .. max)
+                getattr(svc.template, "qwen4", False) or getattr(svc.template, "nemochonk", False): \
+            # (Hy4-flash, Ling: none / high; Qwen4 and NemoChonk: none .. max, in the template's own words)
+
             level = svc.template.effort_shown(svc.default_effort) or level
         print(f"[maya] thinking level when a request names none: {level}"
               f"{'' if level in (svc.default_effort, f'{svc.default_effort} of 100') else f' (the config says {svc.default_effort})'}",
@@ -9530,7 +9542,8 @@ def main() -> int:
         tc_src = target_p if (models.family(cfg) == "ling" and target_p.is_file()) else svc.model_dir
         threading.Thread(target=lambda: setattr(svc, "trained_context", trained_context(tc_src)),
                          daemon=True).start()
-    elif models.family(cfg) == "qwen4moe":              # (Qwen4: the GGUF or FITQ file it reads in place, --model -
+    elif models.family(cfg) in ("qwen4moe", "nemochonk"):   # (Qwen4 / NemoChonk: the GGUF or FITQ file it reads in
+                                                           #  place, --model -
         start_trained_context(svc, cfg)                 #  the slider's top was the fallback before; nothing else moves)
     elif "--pack" in args[:-1]:                         # DeepSeek's pack (its ds4.txt), MiniMax's (mm3.txt); its folder
         svc.trained_context = trained_context_ds4(args[args.index("--pack") + 1])

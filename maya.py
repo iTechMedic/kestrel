@@ -16349,7 +16349,11 @@ def nemochonk_platform_args(pc: dict, gguf: Path, ctx: int, kv: str, drafting: s
     - --mmproj only if the built engine advertises it, so a config never stops an older engine on a switch it lacks.
     """
     gpus = pc.get("gpus") or []
-    args = ["--serve", "--backend", "hip", "--model", str(gguf),
+    # no --serve here, unlike upstream's writer: Kestrel's launcher prepends it (serve.server.StrataEngine, and
+    # every other model's stored args), and a config that carried it too started the engine as
+    # `maya-nemochonk --serve --serve ...` - harmless to the engine, but it is the string you read back in
+    # /proc/<pid>/cmdline when you check what a running engine was actually given, and that has to be the truth
+    args = ["--backend", "hip", "--model", str(gguf),
             "--max-context", str(int(ctx)), "--kv", nemochonk_normalize_kv(kv)]
     if len(gpus) > 1:
         args += ["--gpus", ",".join(str(i) for i in range(len(gpus)))]
