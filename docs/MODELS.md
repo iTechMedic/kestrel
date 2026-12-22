@@ -229,6 +229,37 @@ All of these are optional; the details and every setting are in [SETTINGS.md](SE
 - **Prompt experts on AMD:** `MAYA_DS4_EXPERT_MMQ=1` uses the existing int8 MMQ path for routed IQ experts. It is off
   by default and adds q8 activation rounding ([routed prompt experts on AMD](SETTINGS.md#deepseek-routed-prompt-experts-on-amd)).
 
+## NemoChonk-Nano-95B-A7B-Preview (experimental, AMD only)
+
+Mistral's NemoChonk-Nano-95B-A7B-Preview ("Mistral 5 Nano"): 95.2 B total, 6.7 B active, trained to 1M context,
+with its MTP draft block in the weights. Kestrel runs it on Project Maya's lossless **Maya-L** GGUF - MXFP4 routed
+experts with BF16 dense layers, read in place by the `maya-nemochonk` engine - as an **optional, experimental**
+model. [DeepSeek-V4.1-Flash](#deepseek-v41-flash-1017) stays the recommended one.
+
+| Quant | Setup id | Size | Made for |
+| --- | --- | ---: | --- |
+| **Maya-L** (MXFP4 experts + BF16 dense) | `nemochonk-maya-l` | 60.0 GB in two shards | AMD on Linux: RDNA 3 / RDNA 4, one card from 24 GB or a Ryzen AI Max, with ~64 GB of RAM or more |
+
+It is offered on **AMD alone, on a HIP build** - the route Kestrel measures it on (a Radeon AI PRO R9700 with a
+Radeon 8060S as expert helper). Upstream builds the engine for NVIDIA, Intel Arc, Apple Silicon and the CPU as
+well; Kestrel offers none of those for this model, and says so rather than installing an engine nobody here has
+started.
+
+- **Context**: 8K, 32K (default), 64K, 128K, 256K. Trained to 1M and the engine takes 1M, but Kestrel stops the
+  picker at 256K - the largest size measured on this hardware, and experimental there.
+- **Cache**: `auto` (F16 up to 512K, then Q8), `f16`, `q8`. ~3 GB at 256K in F16, ~1.6 GiB in Q8.
+- **Pictures**: yes - the model's own BF16 vision projector (~3.3 GB), which the setup fetches unless `--no-vision`.
+- **Drafting**: MTP, built in; `auto` / `mtp` / off.
+- **One answer at a time**: no `--parallel`, and no `--mixed-gpus` (the engine places its own experts across the
+  GPUs it is given).
+- **RAM**: Kestrel sizes the engine's RAM expert tier from this PC's RAM, the chosen context and the cache type,
+  rather than letting the engine read `MemAvailable` at its own start - which on the reference rig read 17 GiB on a
+  128 GiB machine and planned a tier a fifth of what the model needs. A PC that cannot hold the model is told so,
+  with the shortfall, before it starts. `--ram-gb` overrides.
+
+[What is supported, the memory figures, the known limitations, the licensing and how to remove it:
+**docs/KESTREL_NEMOCHONK.md**](KESTREL_NEMOCHONK.md).
+
 ## MiniMax-M3.1-Flash
 
 The setup also offers **[MiniMax-M3.1-Flash](https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash)** (MiniMax; 428 B

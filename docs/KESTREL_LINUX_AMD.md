@@ -322,3 +322,24 @@ carrying one card's answer over to another. `kestrel.sh --report` shows what a c
 ## GLM-5.3-Flash on this PC
 
 The quant, drafter and settings for GLM, with every measurement behind them: [KESTREL_GLM_EXL3.md](KESTREL_GLM_EXL3.md).
+
+## NemoChonk-Nano-95B-A7B-Preview on this PC (experimental)
+
+The reference PC also runs Mistral's NemoChonk-Nano-95B-A7B-Preview on the Maya-L GGUF, as an **optional,
+experimental** model — it changes nothing about the DeepSeek route above, which stays the recommended one.
+
+```sh
+./kestrel.sh --setup --backend hip --model nemochonk-maya-l --gpus 0,1 --context 32768
+```
+
+Two things about it belong with this document's measurements rather than with the engine's:
+
+- **The RAM expert tier is Kestrel's, not the engine's.** Left alone the engine sizes that tier from `MemAvailable`
+  read at its own start; on this PC that came back at 17 GiB of 128 GiB, straight after the 57.7 GB model had gone
+  through the page cache, and the tier it planned gave **8.6 tok/s with 55 GiB unused** (Phase 13B, and again in
+  13F). Kestrel works the tier out from this PC's RAM, the context and the cache type instead — about 30 GiB here,
+  which with the R9700's 26 GiB leaves the model resident. `--ram-gb` overrides it.
+- **256K is the largest context measured here**, and it is experimental; 32K is the default, and 512K/1M are not
+  offered even though the engine takes them.
+
+[Supported quants, GPUs, ROCm versions, memory, limitations, licensing and removal](KESTREL_NEMOCHONK.md).
