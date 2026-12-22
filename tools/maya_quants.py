@@ -22,7 +22,7 @@ import re
 import sys
 from pathlib import Path
 
-FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling", "qwen4moe")
+FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling", "qwen4moe", "nemochonk")
 # ("qwen": CYBER-FROST-3.8-PS, the Qwen3.8-Flash-Next fine-tune - qwen4exp, on the `maya` engine's own Qwen path)
 # ("ik2": thinkingmachines' Inkling 2 on maya-ik2 - Inkling-2-Mini, and the 594B Inkling-2-Small on the same engine:
 #  its files are one more file set of the family, IK2_SMALL_QUANT; its name IK2_SMALL / IK2_SMALL_SHOWN)
@@ -33,11 +33,11 @@ FAMILIES = ("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "ling", "qwen4mo
 QWEN4 = "qwen4moe"
 MODEL = {"glm": "GLM-5.3-Flash", "deepseek": "DeepSeek-V4.1-Flash-1017", "minimax": "MiniMax-M3.1-Flash",
          "qwen": "CYBER-FROST-3.8-PS", "hy4": "Hy4-Flash", "ik2": "Inkling-2-Mini", "ling": "Ling-3.2-air",
-         QWEN4: "Qwen4-35B-A3B"}   # ("hy4": Tencent's Hy4-flash, on maya-hy4; Qwen4: its GGUFs' general.name)
+         QWEN4: "Qwen4-35B-A3B", "nemochonk": "NemoChonk-Nano-95B-A7B-Preview"}   # (NemoChonk: maya-nemochonk)
 SHOWN = {"glm": "GLM-5.3-Flash", "deepseek": "DeepSeek V4.1", "minimax": "MiniMax M3.1",
          "qwen": "Qwen-3.8-Flash-Next (CYBER-FROST)", "hy4": "Hy4-Flash",
          "ik2": "Inkling 2 Mini", "ling": "Ling-3.2-air",
-         QWEN4: "Qwen4-35B-A3B"}   # the model's name on screen (the chat header: serve/web/lib.js's
+         QWEN4: "Qwen4-35B-A3B", "nemochonk": "NemoChonk Nano 95B-A7B"}   # the model's name on screen (the chat header: serve/web/lib.js's
                                                          # modelName(id, true), "Qwen-3.8-Flash-Next"); its ids stay
 SEP = " · "
 
@@ -87,6 +87,9 @@ MODEL_DEFAULTS = {
     # high ("By default, Qwen4 operates in thinking mode reasoning_effort=high"; the page offers none / low / high /
     # max, max the template's xhigh - docs/QWEN4MOE_PLAN.md, section 3A)
     QWEN4: ({"temperature": 1.0, "top_p": 0.95, "top_k": 20}, "high"),
+    # NemoChonk-Nano-95B-A7B-Preview (maya-nemochonk): mistralai/NemoChonk-Nano-95B-A7B-Preview card ("Recommended
+    # sampling": temperature 1.0, top_p 1.0, min_p 0.005; reasoning_effort low / high / max, high default).
+    "nemochonk": ({"temperature": 1.0, "top_p": 1.0, "min_p": 0.005}, "high"),
 }
 GLM53 = "glm53"
 
@@ -417,6 +420,10 @@ QUANTS = (
     ("ling", "maya-s", "Maya-S", "ling-3.2-air-maya-s"),
     ("ling", "maya-m", "Maya-M", "ling-3.2-air-maya-m"),
     ("ling", "maya-l", "Maya-L", "ling-3.2-air-maya-l"),
+    # NemoChonk-Nano-95B-A7B-Preview (maya-nemochonk): Maya-L (MXFP4 routed experts + BF16 dense).  Upstream also
+    # defines Maya-S (IQ2 mix) and Maya-M (IQ3_S); nobody here has run those on the AMD rig, so Kestrel offers
+    # neither (tools/nemochonk/download.json still lists their files, for a later, measured decision).
+    ("nemochonk", "maya-l", "Maya-L", "nemochonk-maya-l"),
 )
 # the other files the setup offers, as shown after the model's name (a GLM download not listed: its own name); also
 # the ones an install can still have though the list no longer offers them (DeepSeek's UD-Q4_K_XL: maya.DS4_BY_HAND)
@@ -569,6 +576,8 @@ def config_stem(family: str, key: str | None) -> str | None:
     if family == QWEN4:                                # (unsloth's quant by its key; a GGUF of the user's own: one -
         k = str(key or "").lower()                     #  never None: the setup writes f"{config_stem(...)}.json")
         return f"maya-qwen4-{k}" if k in QWEN4_NAMES else "maya-qwen4"
+    if family == "nemochonk":
+        return f"maya-{setup_id(family, key)}" if setup_id(family, key) else "maya-nemochonk"
     return f"maya-{setup_id(family, key)}" if family in ("minimax", "hy4") and setup_id(family, key) else None
 
 
@@ -613,6 +622,9 @@ def resolve(name: str, glm_downloads=()) -> tuple | None:
     for f in ("deepseek", "minimax", "qwen", "hy4", QWEN4):
         if low == MODEL[f].lower():
             return f, None
+    if low in ("nemochonk", "nemochonk-nano", "nemochonk-nano-95b", "nemochonk-nano-95b-a7b",
+               "nemochonk-nano-95b-a7b-preview", "mistral-5-nano", "mistral5-nano"):
+        return "nemochonk", "maya-l"
     return None
 
 
@@ -625,6 +637,8 @@ def family_of(cfg: dict) -> str:
     "glm"."""
     inst = cfg.get("installer") or {}
     exe = Path(str(cfg.get("exe", ""))).name
+    if inst.get("family") == "nemochonk" or exe.startswith("maya-nemochonk"):
+        return "nemochonk"
     if inst.get("family") == QWEN4 or exe.startswith("maya-qwen4moe"):   # (before "qwen": Qwen3.8's, the `maya` engine)
         return QWEN4
     if inst.get("family") == "hy4" or exe.startswith("maya-hy4"):
@@ -667,6 +681,8 @@ def config_key(cfg: dict) -> str | None:
         q = inst.get("qwen4moe_quant")                 #  a GGUF of the user's own: none)
         hit = resolve(str(q)) if q else None           # (a full name: "Qwen4-35B-A3B-UD-Q4_K_XL")
         return hit[1] if hit and hit[0] == QWEN4 else (qwen4_key(str(q)) or str(q).lower()) if q else None
+    if fam == "nemochonk":
+        return str(inst.get("nemochonk_quant") or inst.get("quant") or "maya-l").lower()
     return inst.get("quant")
 
 

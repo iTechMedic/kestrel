@@ -63,8 +63,9 @@ from serve import ds4_vision, gpu_map, hy4_vision, ling_vision, loop_guard, mm3_
 from serve import attach, mixed_gpus  # noqa: E402
 from serve import glm_link  # noqa: E402  GLM on an AMD APU + an NVIDIA card ("mixed_gpus")
 from serve import qwen4moe_vision  # noqa: E402  Qwen4: its own Qwen3-VL tower runs in maya-qwen4moe
+from serve import nemochonk_vision  # noqa: E402  NemoChonk: its Pixtral tower runs in maya-nemochonk
 
-ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision, qwen4moe_vision.Vision)  # the engines that run their vision
+ENGINE_VISION = (ds4_vision.Vision, mm3_vision.Vision, qwen4moe_vision.Vision, nemochonk_vision.Vision)  # the engines that run their vision
 #                                                          tower themselves (hy4_vision.Vision is an mm3_vision.Vision)
 HY4_TEXT_ONLY = "Hy4-Flash with its pictures off"         # (no vision tower loaded: the errors' name for it)
 HY4_LANE_FILE = ROOT / "data" / "hy4-cpu-lane.txt"        # (maya-hy4's 4-bit copies' verdict on this PC: child_env)
@@ -158,7 +159,7 @@ def hy4_tool_pictures_noted(messages: list) -> list:
                                   if isinstance(i, dict) and i.get("type") in ("image", "video") else i for i in c]}
         out.append(m)
     return out
-from serve.frontend import (CALL_END, CALL_START, MINIMAX_NS, ChatTemplate, Event, OutputParser,  # noqa: E402
+from serve.frontend import (CALL_END, CALL_START, MINIMAX_NS, THINK_AGAIN, ChatTemplate, Event, OutputParser,  # noqa: E402
                             EFFORT_WORDS, QWEN_EFFORT, anthropic_to_messages, check_messages, config_effort,
                             deepseek_effort_kwargs,
                             deepseek_images,
@@ -681,6 +682,9 @@ def answer_salad(text: str) -> bool:
 
 # a request's max_tokens lowers the thinking budget only at or below this (Service.run)
 THINK_TINY_LIMIT = 1024
+# NemoChonk (Mistral 5 Nano) thinks at length (5-6K tokens on coding tasks): even with no configured thinking budget,
+# a client max_tokens at or below this keeps an answer reserve and closes [THINK] cleanly at a sentence end.
+NC_THINK_RESERVE_LIMIT = 4096
 # A reasoning block that reaches the thinking budget is closed at the end of its sentence or line, not mid-sentence
 # (#613: an agent's turn closed in the middle of a formula, and the answer after it was garbled): Service._sliced
 # closes it at the first boundary past the budget, and the engine's own close (its think_budget) only comes this many
@@ -2816,7 +2820,7 @@ def engine_args(cfg: dict) -> list[str]:
     args = list(cfg["args"])
     # (maya-ik2 on two GPUs splits by experts, not layers - its --gpus 2 is in the config's args)
     gl = gpu_list(cfg)
-    if len(gl) > 1 and models.family(cfg) == "qwen4moe" and cfg.get("backend") not in ("metal", "intel"):
+    if len(gl) > 1 and models.family(cfg) in ("qwen4moe", "nemochonk") and cfg.get("backend") not in ("metal", "intel"):
         # child_env exposes the selected cards via CUDA_VISIBLE_DEVICES / HIP_VISIBLE_DEVICES, so the engine sees
         # runtime ordinals 0..N-1.  Remap legacy configs that stored physical card ids (e.g. --gpus 1,2) and add
         # --gpus when absent.
@@ -3401,9 +3405,9 @@ def speculation_modes(info: dict, dspark=None, lookup=None) -> list:
             return float(v) > 0
         except (TypeError, ValueError):
             return False
-    if info.get("engine_kind") == "ling" and "spec" in info:
-        # (maya-ling's INFO spec=: what its start decided - mtp+lookup, mtp, lookup or off; its mtp= says only that the
-        #  draft block is loaded, also where the measurement then kept drafting off)
+    if info.get("engine_kind") in ("ling", "nemochonk") and "spec" in info:
+        # (maya-ling / maya-nemochonk INFO spec=: what its start decided - mtp+lookup, mtp, lookup or off/none; its
+        #  mtp= says only that the draft block is loaded, also where the measurement then kept drafting off)
         return [{"mtp": "MTP", "lookup": "Lookup"}[p] for p in str(info["spec"]).split("+") if p in ("mtp", "lookup")]
     modes = []
     ds = dspark if dspark is not None else info.get("dspark")
@@ -3555,6 +3559,8 @@ class Service:
                 _special_ids("<|assistant|>")) else []
         self.stop_ids = set(_special_ids(IM_END) + _special_ids("<|endoftext|>") + _special_ids("<|user|>") +
                             _special_ids("<|observation|>") + glm_turn_ids +
+                            # NemoChonk / Mistral 5 ends its turn with the GGUF's EOS, </s>
+                            (_special_ids("</s>") if getattr(template, "nemochonk", False) else []) +
                             # DeepSeek-V4.1 ends a turn with its EOS (and would start the next with <｜User｜>)
                             _special_ids("<｜end▁of▁sentence｜>") + _special_ids("<｜User｜>") +
                             # MiniMax-M3.1 with [e~[ (and would start the next turn with ]~b])
@@ -3588,7 +3594,8 @@ class Service:
         # (Hy4-flash with its suffixed </think:..>, which the pack's tokenizer names </think> in what the server reads)
         end = _special_ids("</mm:think>") if getattr(template, "minimax", False) else \
             (_special_ids("</think%s>" % template.hy4_tag) or _special_ids("</think>")) \
-            if getattr(template, "hy4", False) else _special_ids("</think>")
+            if getattr(template, "hy4", False) else (_special_ids("[/THINK]") if getattr(template, "nemochonk", False)
+                                                      else _special_ids("</think>"))
         self.think_end_id = end[0] if end else None
         # Inkling 2 writes no think tags: its reasoning is a typed segment, <|content_thinking|> ... <|end_message|>,
         # and its answer the next message's <|message_model|><|content_text|> (or a call).  Its thinking budget closes
@@ -3600,6 +3607,12 @@ class Service:
                                                        "<|content_text|>"))
             if op and em and mm and tx:
                 self.think_open_id, self.think_close_ids, self.think_text_id = op[0], [em[0], mm[0]], tx[0]
+        # NemoChonk / Mistral 5: the model writes [THINK] as token 34 before its reasoning and [/THINK] as token 35
+        # at its end (the end id is set above from [/THINK]); the opening token's text is dropped from the reasoning.
+        if getattr(template, "nemochonk", False):
+            op = _special_ids("[THINK]")
+            if op:
+                self.think_open_id = op[0]
         # the tokens the engine itself ends a request at, whatever the server does (see THINK_RESTARTS): a pack
         # tokenizer that names its "eos" (DeepSeek's, MiniMax's: their engines' --eos default) ends there only; the
         # GLM/Qwen engine ends at every turn-end token of its vocabulary (GLM: <|endoftext|>, <|user|>,
@@ -4876,6 +4889,8 @@ class Service:
                     # which the model may still go on with in words.  Where the engine reads starts= (maya-ik2), the
                     # message opens with one of the tools' names and the call's segment, as the model picks
                     starts = self._call_openings(tools)
+            elif getattr(self.template, "nemochonk", False):
+                prefill = "[TOOL_CALLS]" + (f"{force}[ARGS]" if force else "")
             else:
                 prefill = CALL_START + (force if glm_calls else "\n" + (f"<function={force}>\n" if force else ""))
         if not prefill and not tools and getattr(self.template, "inkling", False) and \
@@ -4908,9 +4923,21 @@ class Service:
                 given["_blocked"] = {**(given["_blocked"] or {}), "_keep": keep + (loop_guard.said_before(asked),)}
         if getattr(self.template, "hy4", False) and getattr(self, "vision", None) is None:
             messages = hy4_tool_pictures_noted(messages)   # (a tool result's picture: a text note, not a 400)
+        media = media_of(messages)
+        if (isinstance(self.vision, ENGINE_VISION) or getattr(self.template, "nemochonk", False)) and \
+                any(kind == "video" for kind, _ in media):
+            # the engines' own vision towers (DeepSeek, MiniMax, Hy4, Qwen4, NemoChonk) read pictures only: check
+            # before render_ids() so a template that only knows image chunks does not raise a Jinja TemplateError first
+            raise ValueError(("Ling-3.2-air" if isinstance(self.vision, ling_vision.Vision) else
+                              "Hy4-flash" if isinstance(self.vision, hy4_vision.Vision) else
+                              "MiniMax-M3.1" if isinstance(self.vision, mm3_vision.Vision) else
+                              "Qwen4" if isinstance(self.vision, qwen4moe_vision.Vision) else
+                              "NemoChonk" if (isinstance(self.vision, nemochonk_vision.Vision)
+                                              or getattr(self.template, "nemochonk", False)) else
+                              "DeepSeek-V4.1-Flash")
+                             + " reads pictures, not videos")
         ids = self._as_written(self.render_ids(messages, tools, kwargs, prefill))   # (Qwen3.x / Hy4: the model's own ids)
         self.embeddings.path = None
-        media = media_of(messages)
         if media and self.text_only() and getattr(self.template, "glm_dsa", False) and \
                 not media_of([m for m in messages if m.get("role") != "tool"]):
             # GLM-5.3 (glm-dsa, text only): pictures in tool results alone (an agent read an image file, a tool took a
@@ -4919,15 +4946,6 @@ class Service:
             media = []
         images = (deepseek_images(messages) if getattr(self.template, "deepseek", False)
                   else [src for kind, src in media if kind == "image"])
-        if isinstance(self.vision, ENGINE_VISION) and any(kind == "video" for kind, _ in media):
-            # the engines' own vision towers (DeepSeek, MiniMax, Hy4) read pictures only: say so instead of dropping
-            # the video (with a picture next to it) or failing on a missing video encoder (without one)
-            raise ValueError(("Ling-3.2-air" if isinstance(self.vision, ling_vision.Vision) else
-                              "Hy4-flash" if isinstance(self.vision, hy4_vision.Vision) else
-                              "MiniMax-M3.1" if isinstance(self.vision, mm3_vision.Vision) else
-                              "Qwen4" if isinstance(self.vision, qwen4moe_vision.Vision) else
-                              "DeepSeek-V4.1-Flash")
-                             + " reads pictures, not videos")
         if images and isinstance(self.vision, ENGINE_VISION):
             # DeepSeek: the engine encodes the pictures itself; each placeholder the template wrote (user text's are
             # plain text, see render_ids) becomes its picture's span, the resized pixels go in the GENI file
@@ -5090,7 +5108,8 @@ class Service:
         """A chat request's template messages, tools and kwargs as prepare() gets them (the run config's thinking
         level included), for measuring its prompt without running it."""
         messages, tools, kw = openai_to_messages(req, deepseek=getattr(self.template, "deepseek", False), glm_dsa=getattr(self.template, "glm_dsa", False), inkling=getattr(self.template, "inkling", False),
-                                                 qwen4=getattr(self.template, "qwen4", False))
+                                                 qwen4=getattr(self.template, "qwen4", False),
+                                                 nemochonk=getattr(self.template, "nemochonk", False))
         kw = {k: v for k, v in kw.items() if k != "_force_tool"}
         if req.get("strata_mcp") is True and self.mcp is not None:
             own = {t.get("name") for t in tools or []}
@@ -5132,7 +5151,8 @@ class Service:
         marker, so the count is approximate then).  The web app's context meter."""
         messages, tools, kw = self.chat_prompt(req)
         if getattr(self.template, "deepseek", False) or isinstance(self.vision, (mm3_vision.Vision,
-                                                                               qwen4moe_vision.Vision)):
+                                                                               qwen4moe_vision.Vision,
+                                                                               nemochonk_vision.Vision)):
             # (DeepSeek, MiniMax, Qwen4: the engine's own vision tower - a picture's span is its resize's)
             sources = (deepseek_images(messages) if getattr(self.template, "deepseek", False)
                        else [src for kind, src in media_of(messages) if kind == "image"])
@@ -5278,6 +5298,11 @@ class Service:
     def _resumed_sampling(sampling, produced):
         """The sampling for an engine call that goes on after `produced`: the thinking budget counts from where it got
         to (and is gone once the thinking was closed)."""
+        nc = (sampling or {}).get("_think_nc")
+        if isinstance(nc, dict) and nc.get("end") in produced:
+            smp = dict(sampling)
+            smp.pop("_think_nc", None)
+            return smp
         tb = (sampling or {}).get("_think_budget")
         if not (isinstance(tb, int) and tb > 0):
             return sampling
@@ -5638,6 +5663,13 @@ class Service:
         # the server's own close is not made inside the call
         end_also = (sampling or {}).get("_think_end_also")
         tail_text = ""
+        # NemoChonk ([THINK]...[/THINK]): the model opens its reasoning itself with nc["open"] (not in the prompt),
+        # so track thinking tokens only after that token appears and close with nc["end"] at a sentence end (soft) or
+        # at the hard budget; a direct answer without [THINK] is never touched.
+        nc_cfg = (sampling or {}).get("_think_nc")
+        nc_cfg = dict(nc_cfg) if isinstance(nc_cfg, dict) else None
+        nc_in, nc_n, nc_tail = False, 0, ""
+        nc_piece = self._guard_piece() if nc_cfg is not None else None
         while True:
             last0 = getattr(self.engine, "last", None)
             if produced and starts0:   # (a later call - a fair slice, a restart - goes on after the opening)
@@ -5646,7 +5678,7 @@ class Service:
             gen = self.engine.generate(cur, n_call, smp_call, cancel, embeddings=emb) if emb else \
                 self.engine.generate(cur, n_call, smp_call, cancel)
             slice_s, t0, cut, pausing, claimed = fair_slice_seconds(), None, False, False, False
-            act, got, closed = None, 0, False           # the loop guard's action; this call's tokens; a soft close
+            act, got, closed, closed_soft = None, 0, False, True   # loop guard; call tokens; budget close; soft vs hard
             try:
                 for t in gen:
                     if t is not None and t in self.stop_ids:   # (the caller may stop reading right at it)
@@ -5665,6 +5697,21 @@ class Service:
                             tail_text = (tail_text + (soft_text(t) or ""))[-16:]
                             if len(produced) >= soft and think_boundary(tail_text) and len(produced) < max_new - 1:
                                 closed = True
+                    elif nc_cfg is not None:
+                        if not nc_in:
+                            if t == nc_cfg["open"]:
+                                nc_in, nc_n, nc_tail = True, 0, ""
+                        elif t == nc_cfg["end"]:
+                            nc_in, nc_cfg = False, None   # (closed by the model itself)
+                        elif t not in self.stop_ids:
+                            nc_n += 1
+                            nc_tail = (nc_tail + (nc_piece(t) or ""))[-16:]
+                            nc_soft, nc_hard = nc_cfg.get("soft"), nc_cfg["hard"]
+                            if len(produced) < max_new - 1:
+                                if isinstance(nc_soft, int) and nc_n >= nc_soft and think_boundary(nc_tail):
+                                    closed, closed_soft = True, True
+                                elif nc_n >= nc_hard:
+                                    closed, closed_soft = True, False
                     if guard is not None:
                         got += 1
                         act = guard.push(t, len(produced)) if not closed else None
@@ -5699,20 +5746,37 @@ class Service:
                 fresh = getattr(self.engine, "last", None)
                 if fresh is not None and fresh is not last0:
                     segments.append(fresh)
-            if closed:                                  # the budget, at a sentence's or line's end: the thinking ends
-                later = len(produced) - soft
-                canon = self._closed_as_rendered(ids, produced, think_end)
-                if canon is not None:                   # (the engine goes on from a checkpoint inside the answer)
-                    produced[:] = canon
+            if closed:                                  # the budget, at a sentence's or line's end (or hard limit)
+                if nc_cfg is not None:
+                    close_id = nc_cfg["end"]
+                    nc_soft, nc_hard = nc_cfg.get("soft"), nc_cfg["hard"]
+                    produced.append(close_id)
+                    sent = len(produced)
+                    nc_in, nc_cfg = False, None
+                    yield close_id
+                    if guard is not None:
+                        guard.thinking_closed(produced)
+                    if closed_soft and isinstance(nc_soft, int):
+                        print(f"[maya] thinking reached its budget ({nc_soft} tokens): closed at the end of a "
+                              f"sentence or line, {nc_n - nc_soft} tokens later; answering", flush=True)
+                    else:
+                        print(f"[maya] thinking reached its budget ({nc_hard} tokens"
+                              f"{f', {nc_soft} + {nc_hard - nc_soft} without a sentence end' if nc_soft else ''})"
+                              ": closed, answering", flush=True)
                 else:
-                    produced.append(think_end)
-                sent = len(produced)
-                soft_text = None
-                yield think_end
-                if guard is not None:
-                    guard.thinking_closed(produced)
-                print(f"[maya] thinking reached its budget ({soft} tokens): closed at the end of a sentence or line, "
-                      f"{later} tokens later; answering", flush=True)
+                    later = len(produced) - soft
+                    canon = self._closed_as_rendered(ids, produced, think_end)
+                    if canon is not None:               # (the engine goes on from a checkpoint inside the answer)
+                        produced[:] = canon
+                    else:
+                        produced.append(think_end)
+                    sent = len(produced)
+                    soft_text = None
+                    yield think_end
+                    if guard is not None:
+                        guard.thinking_closed(produced)
+                    print(f"[maya] thinking reached its budget ({soft} tokens): closed at the end of a sentence or "
+                          f"line, {later} tokens later; answering", flush=True)
                 if cancel.is_set() or self.stopping:
                     break
                 cur, left = list(ids) + produced, max_new - len(produced)
@@ -5722,6 +5786,14 @@ class Service:
                 del produced[max(sent, len(produced) - act.drop):]   # (what was sent stays sent: only the held tail goes)
                 if act.kind == loop_guard.CLOSE_THINKING:
                     produced.append(guard.think_end)
+                if nc_cfg is not None:
+                    if nc_cfg["end"] in produced:
+                        nc_in, nc_cfg = False, None
+                    elif nc_cfg["open"] in produced:
+                        nc_in = True
+                        nc_n = len(produced) - 1 - produced.index(nc_cfg["open"])
+                    else:
+                        nc_in, nc_n = False, 0
                 guard.resume(produced, act)
                 self._loop_noted(act, len(produced))
                 if act.kind == loop_guard.STOP or len(produced) >= max_new or cancel.is_set() or self.stopping:
@@ -5808,14 +5880,19 @@ class Service:
         reject_tool_protocol = glm and (sampling or {}).get("_api") in ("openai", "web")
         def new_parser(in_thinking=None, note=False):
             # (in_thinking: the segment's prompt already closed the thinking - see keep, below - so its first token
-            # is the answer's, not the reasoning's)
-            return OutputParser(thinking=thinking if in_thinking is None else thinking and in_thinking, tools=tools,
+            # is the answer's, not the reasoning's; NemoChonk opens its reasoning itself with [THINK])
+            nemochonk = getattr(self.template, "nemochonk", False)
+            t_init = False if (nemochonk and in_thinking is None) else (
+                thinking if in_thinking is None else thinking and in_thinking)
+            return OutputParser(thinking=t_init, tools=tools,
                                 stream_tools=True, dsml=getattr(self.template, "deepseek", False),
-                                token_only_end=getattr(self.template, "deepseek", False) and self.think_end_id is not None,
+                                token_only_end=(getattr(self.template, "deepseek", False) or
+                                                nemochonk) and self.think_end_id is not None,
                                 quoted_think_end=(getattr(self.template, "glm_effort", False)
                                                   or getattr(self.template, "glm_dsa", False)),
                                 minimax=getattr(self.template, "minimax", False),
                                 inkling=getattr(self.template, "inkling", False),
+                                nemochonk=nemochonk,
                                 strict_tools=responses, single_tool=single_tool,
                                 unions=getattr(self.template, "glm_dsa", False), inkling_note=note,
                                 qwen4=getattr(self.template, "qwen4", False),
@@ -5919,7 +5996,8 @@ class Service:
                 last_print = time.time()
                 # the thinking budget goes to the engine with the request: a reasoning block still open after that many
                 # tokens is closed there (its next token is </think>) and the answer follows in the same decode
-                in_think = bool(thinking) and self.think_end_id is not None   # (tracked with no budget too, #786)
+                in_think = bool(thinking) and self.think_end_id is not None and \
+                    not getattr(self.template, "nemochonk", False)   # (tracked with no budget too, #786)
                 budgeted = in_think and self.think_budget > 0   # (0 = no budget: the end token is still tracked)
                 # Inkling 2 (no think tags): the server closes a thinking segment itself (_sliced: think_close_ids)
                 # (no budget set - Inkling's default - and a tiny output limit: the limit is the budget, lowered below
@@ -5928,7 +6006,19 @@ class Service:
                 ink_tiny = not self.think_budget and bool(max_new) and int(max_new) <= THINK_TINY_LIMIT
                 ink_think = bool(thinking) and bool(self.think_close_ids) and (self.think_budget > 0 or ink_tiny) and \
                     (getattr(self.engine, "info", None) or {}).get("think") == 1
-                budgeted = budgeted or ink_think
+                # NemoChonk ([THINK]...[/THINK]): opens reasoning itself with think_open_id (not in the prompt), so
+                # _sliced tracks thinking only once [THINK] appears and closes with [/THINK] at a sentence end. When
+                # the client caps max_tokens, keep an answer reserve so small caps (<= 4096 etc.) never come back
+                # empty; when uncapped, leave the default output unchanged.
+                is_nc = bool(getattr(self.template, "nemochonk", False))
+                nc_client_cap = int((sampling or {}).get("max_completion_tokens") or
+                                    (sampling or {}).get("max_tokens") or 0)
+                nc_room = max(0, self.engine.max_context - CTX_SLACK - len(ids))
+                nc_capped = nc_client_cap > 0 or (bool(max_new) and nc_room > 0 and int(max_new) < nc_room)
+                nc_small = nc_capped and not self.think_budget and bool(max_new) and int(max_new) <= NC_THINK_RESERVE_LIMIT
+                nc_think = is_nc and self.think_open_id is not None and self.think_end_id is not None and \
+                    nc_capped and (self.think_budget > 0 or nc_small)
+                budgeted = budgeted or ink_think or nc_think
                 # The thinking budget is the config's ("thinking_budget"); a request's max_tokens (or the context
                 # left) lowers it only when that output limit is tiny, THINK_TINY_LIMIT (1024) tokens or fewer - a
                 # side request such as a title, which must still get an answer: a reserve is kept for it (a quarter,
@@ -5936,7 +6026,7 @@ class Service:
                 # limit is the client's cap on the whole output and leaves the budget alone: a chat client's
                 # max_tokens=4096 used to cut the thinking to ~3K tokens and close it while the model was still
                 # reasoning. The forced </think> also consumes one token of max_new, so account for it.
-                think_budget = self.think_budget or (int(max_new) if ink_think else 0)
+                think_budget = self.think_budget or (int(max_new) if (ink_think or nc_think) else 0)
                 # GLM-5.3, a request that asks for Max itself (asked_max) while the budget is the default: the long
                 # budget (think_budget_max, 65536; the owner, 2026-11-07) as far as its room allows - max_new (its
                 # max_tokens, or the context left) keeps THINK_LONG_RESERVE for the answer - and never below the
@@ -5954,7 +6044,7 @@ class Service:
                     think_budget, soft = self.lowered_think_budget(
                         think_budget, max_new, len(self.think_close_ids) + 1 if ink_think else 1,
                         reserve_answer=bool(getattr(self.template, "qwen4", False)) or
-                        bool(getattr(self.template, "deepseek", False)))
+                        bool(getattr(self.template, "deepseek", False)) or (nc_think and nc_capped))
                 if ink_think:
                     # (the engine closes the segment in its decode, GEN's think_*: StrataEngine.sampling_keys; the
                     #  forced tokens are the segment's end and the next message's opening, then its pick among `after`:
@@ -5967,6 +6057,10 @@ class Service:
                                 "_think_ink": {"soft": soft if soft is not None else think_budget, "hard": think_budget,
                                                "open": self.think_open_id, "end": self.think_close_ids[0],
                                                "after": [[self.think_close_ids[1], *q] for q in after], "stops": stops}}
+                elif nc_think:
+                    sampling = {**(sampling or {}),
+                                "_think_nc": {"open": self.think_open_id, "end": self.think_end_id,
+                                              "soft": soft, "hard": think_budget}}
                 elif budgeted:
                     sampling = {**(sampling or {}), "_think_budget": think_budget, "_think_end": self.think_end_id}
                     if getattr(self, "q4_call_id", None) is not None:
@@ -6110,7 +6204,7 @@ class Service:
                         end_think = bool(in_think and t == self.think_end_id)
                         if end_think:
                             in_think = False
-                            if think_budget > 0 and n == think_budget + 1:
+                            if not nc_think and think_budget > 0 and n == think_budget + 1:
                                 print(f"[maya] thinking reached its budget ({think_budget} tokens"
                                       f"{f', {soft} + {think_budget - soft} without a sentence end' if soft else ''})"
                                       ": closed, answering", flush=True)
@@ -6127,13 +6221,20 @@ class Service:
                                     and not parser.token_only_end and LATE_CLOSE:
                                 parser.late_close = True
                         text, stopped = detok.push(t), False
+                        if is_nc and t == self.think_open_id:
+                            # NemoChonk emits [THINK]...[/THINK] even at reasoning_effort="low" (when a client asked
+                            # enable_thinking=false / reasoning_effort="none"): once THINK_AGAIN puts the parser into
+                            # reasoning state, in_think must be True so [/THINK] closes it instead of trapping the answer.
+                            if self.think_end_id is not None:
+                                in_think = True
+                            text = THINK_AGAIN if parser.state != "reasoning" else ""
                         if t == self.think_end_id and parser.token_only_end:
                             # the token's own text: the tag is no one's text.  Not only when it closes the reasoning
                             # (end_think): a model that closes twice - or the answer's continuation, a reasoning that
                             # was already closed (see the last restart) - would otherwise put the tag verbatim into
                             # the answer's text (measured: 46 turns of 11-23; an 8-char piece each)
                             text = ""
-                            if thinking and (end_think or parser.state == "content"):
+                            if (thinking or is_nc or end_think) and (end_think or parser.state == "content"):
                                 yield THINK_CLOSED, n      # (run(): a second close moves the text between, #1392)
                         if t in self.stop_ids and parser.state == "reasoning" and not answered and not called \
                                 and not pending:
@@ -6231,7 +6332,8 @@ class Service:
                             seg["next"] = list(seg["prompt"]) + seg["ids"] + suffix + steer
                             sampling = loop_guard.block_sampling(sampling, tries[key])
                             parser, detok, held, said[:], reason_said[:] = new_parser(), Detokenizer(self.tok), "", [], []
-                            in_think = bool(thinking) and self.think_end_id is not None
+                            in_think = bool(thinking) and self.think_end_id is not None and \
+                                not getattr(self.template, "nemochonk", False)
                             continue
                         seg["ids"].append(t)
                         if parser.state == "reasoning":
@@ -7483,7 +7585,8 @@ def make_handler(svc: Service):
             oreq["_usage"] = self._usage_who()                  # (Token usage: the client's name, never its key)
             svc.check_request(oreq)
             messages, tools, kw = openai_to_messages(oreq, deepseek=getattr(svc.template, "deepseek", False), glm_dsa=getattr(svc.template, "glm_dsa", False), inkling=getattr(svc.template, "inkling", False),
-                                                     qwen4=getattr(svc.template, "qwen4", False))
+                                                     qwen4=getattr(svc.template, "qwen4", False),
+                                                     nemochonk=getattr(svc.template, "nemochonk", False))
             max_new = int(oreq.get("max_tokens") or 0)
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, guard=svc._loop_guard_on(oreq))
             if kw.get("_prefill"):
@@ -8394,7 +8497,8 @@ def make_handler(svc: Service):
             sampling = dict(sampling)
             # Shared thinking defaults must be resolved by the same normalizer as request values.
             messages, tools, kw = openai_to_messages(sampling, glm_dsa=getattr(svc.template, "glm_dsa", False), inkling=getattr(svc.template, "inkling", False),
-                                                     qwen4=getattr(svc.template, "qwen4", False))
+                                                     qwen4=getattr(svc.template, "qwen4", False),
+                                                     nemochonk=getattr(svc.template, "nemochonk", False))
             max_new = int(sampling.get("max_completion_tokens") or sampling.get("max_tokens") or 0)
             events = None
             svc.embeddings.path = None
@@ -8431,7 +8535,8 @@ def make_handler(svc: Service):
             req["_usage"] = "web" if req["_api"] == "web" else self._usage_who()      # (Token usage: web vs a client)
             svc.check_request(req)                             # a bad sampling field or logit_bias: a 400, now
             messages, tools, kw = openai_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), glm_dsa=getattr(svc.template, "glm_dsa", False), inkling=getattr(svc.template, "inkling", False),
-                                                     qwen4=getattr(svc.template, "qwen4", False))
+                                                     qwen4=getattr(svc.template, "qwen4", False),
+                                                     nemochonk=getattr(svc.template, "nemochonk", False))
             max_req = max_new = int(req.get("max_completion_tokens") or req.get("max_tokens") or 0)   # 0/-1: the rest
             use_mcp = req.get("strata_mcp") is True and svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
             own = {t.get("name") for t in tools or []}
@@ -8543,7 +8648,8 @@ def make_handler(svc: Service):
             req["_usage"] = self._usage_who()
             svc.check_request(req)                             # a bad sampling field: a 400, now
             messages, tools, kw = anthropic_to_messages(req, deepseek=getattr(svc.template, "deepseek", False), glm_dsa=getattr(svc.template, "glm_dsa", False), inkling=getattr(svc.template, "inkling", False),
-                                                        qwen4=getattr(svc.template, "qwen4", False))
+                                                        qwen4=getattr(svc.template, "qwen4", False),
+                                                        nemochonk=getattr(svc.template, "nemochonk", False))
             max_new = int(req.get("max_tokens") or 0)                  # 0/-1: the rest of the context
             ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, guard=svc._loop_guard_on(req))
             if kw.get("_prefill"):                             # a required tool call starts the answer

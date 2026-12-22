@@ -211,6 +211,10 @@ def catalog(root: Path, glm_sizes: dict | None = None, cfg: dict | None = None, 
     lin, win = sys.platform.startswith("linux"), sys.platform == "win32"
     ling = _ling_downloads() if (backend == "hip" and lin) or (
         backend == "cuda" and (lin or win) and (not ccs or max(ccs) >= LING_MIN_CC)) else {}
+    # NemoChonk-Nano-95B-A7B-Preview (maya-nemochonk): Kestrel builds and validates this engine on the AMD/HIP path
+    # only.  Upstream also offers it on CUDA, Intel SYCL and CPU; nobody here has run those for this model, so no row
+    # is put up for them.
+    nc = _nemochonk_downloads() if backend == "hip" else {}
     # Qwen4-35B-A3B (maya-qwen4moe): unsloth's and ISTA-DASLab's quants the download manifest lists, once the setup
     # sets the model up - by their makers, under "Other quants" (none is Maya's own, Q.QWEN4_QUANTS)
     q4 = _qwen4_downloads() if _offered(Q.QWEN4, "", backend, ccs) else {}
@@ -236,6 +240,14 @@ def catalog(root: Path, glm_sizes: dict | None = None, cfg: dict | None = None, 
                             "note": ("AMD, Linux" if backend == "hip" else "NVIDIA") + "; one answer at a time",
                             "installed": (fam, key) in have,
                             "size_gb": round(float(ling[key]["download_gb"]), 1)})
+            continue
+        if fam == "nemochonk":                         # (the one size validated here, on the AMD path)
+            if key in nc:
+                out.append({"id": ident, "family": fam, "name": Q.shown(fam, key), "group": "maya", "by": "Maya",
+                            "note": "AMD; " + {"maya-l": "MXFP4 + BF16"}.get(key, "GGUF") +
+                                    ", MTP built in; reads pictures; one answer at a time",
+                            "installed": (fam, key) in have,
+                            "size_gb": round(float(nc[key]["download_gb"]), 1)})
             continue
         if fam == "hy4":
             if key in hy4:
@@ -361,6 +373,17 @@ def _ling_downloads() -> dict:
         sys.path.insert(0, str(ROOT))
         import maya                                    # (the setup's own table; nothing runs on import)
         return {k: maya.ling_entry(k) for k in maya.LING_QUANTS if maya.ling_published(k)}
+    except (Exception, SystemExit):  # noqa: BLE001 - a manifest not readable: not offered
+        return {}
+
+
+def _nemochonk_downloads() -> dict:
+    """NemoChonk-Nano-95B-A7B-Preview's downloads, by the setup's key ("maya-l"), from tools/nemochonk/download.json.
+    Nothing offered until the setup (maya.py) names its quants - the same fallback as _ling_downloads."""
+    try:
+        sys.path.insert(0, str(ROOT))
+        import maya
+        return {k: maya.nemochonk_entry(k) for k in maya.NEMOCHONK_QUANTS if maya.nemochonk_published(k)}
     except (Exception, SystemExit):  # noqa: BLE001 - a manifest not readable: not offered
         return {}
 

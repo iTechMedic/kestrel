@@ -1163,7 +1163,7 @@ def qwen4_min_cc(found: list) -> int:
     if any(int(g["arch"]) >= QWEN4_MIN_CC for g in found):
         return QWEN4_MIN_CC
     return QWEN4_PASCAL_MIN_CC
-FAMILIES =("glm", "deepseek", "minimax", "qwen", "hy4", "ik2")
+FAMILIES =("glm", "deepseek", "minimax", "qwen", "hy4", "ik2", "nemochonk")
 SHARD_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$")
 
 
@@ -1176,6 +1176,8 @@ def exe_for_target(target: str) -> Path:
         return BUILD / ("maya-ling.exe" if WIN else "maya-ling")
     if target == "maya-qwen4moe":
         return BUILD / ("maya-qwen4moe.exe" if WIN else "maya-qwen4moe")
+    if target == "maya-nemochonk":
+        return NEMOCHONK_EXE
     return {"maya": EXE, "maya-ds4": DS4_EXE, "maya-mm3": MM3_EXE, "maya-hy4": HY4_EXE, "maya-ik2": IK2_EXE}[target]
 GLM_ARCHS = ("glm5-next", "glm5next")             # llama.cpp's spelling and unsloth's
 
@@ -1390,10 +1392,11 @@ def select_build_backend(backend: str) -> None:
     """Separate build folders and stamps prevent reusing a binary from the other backend.  cpu: the Qwen4 engine
     built without a GPU backend (MAYA_QWEN4MOE_ONLY, compile_engine_qwen4moe_cpu), for a PC with no GPU its GPU build
     takes - no other engine of Maya is built there."""
-    global BUILD, EXE, STAMP, DS4_EXE, MM3_EXE, HY4_EXE, IK2_EXE, LING_EXE, QWEN4_EXE
+    global BUILD, EXE, STAMP, DS4_EXE, MM3_EXE, HY4_EXE, IK2_EXE, LING_EXE, QWEN4_EXE, NEMOCHONK_EXE
     BUILD = ROOT / {"hip": "build-hip", "metal": "build-metal", "intel": "build-sycl", "cpu": "build-cpu"}.get(
         backend, "build")
     QWEN4_EXE = BUILD / ("maya-qwen4moe.exe" if WIN else "maya-qwen4moe")
+    NEMOCHONK_EXE = BUILD / ("maya-nemochonk.exe" if WIN else "maya-nemochonk")
     EXE = BUILD / ("maya-metal" if backend == "metal" else "maya.exe" if WIN else "maya")
     DS4_EXE = BUILD / ("maya-ds4.exe" if WIN else "maya-ds4")
     MM3_EXE = BUILD / ("maya-mm3.exe" if WIN else "maya-mm3")
@@ -2978,6 +2981,11 @@ def oomd_active() -> bool:
 def check_pc(a, family: str = "glm", gguf: bool = False, ds4_quant: str = "exl3") -> dict:
     """Step 1.  a.gpus_before: the GPUs the config of this model's setup before ran on (the default answer)."""
     step(1, "checking this PC")
+    if family == "nemochonk" and a.backend != "hip":
+        # (the engine upstream builds for CUDA, Intel SYCL and the CPU too; Kestrel has only ever run Maya-L on a
+        #  HIP build, on RDNA3/RDNA4, and an engine nobody here has started is not something to install for a user)
+        fail(f"{NEMOCHONK_SHOWN} in Kestrel runs on AMD GPUs only (a HIP build): --backend hip",
+             f"the other backends are not offered for this model - {Q.SHOWN['deepseek']} covers the rest of this PC")
     ds4 = family == "deepseek"
     mm3 = family == "minimax"
 
@@ -4743,7 +4751,8 @@ def compile_engine_qwen4moe_cpu(llama: Path, src: str, target: str = "maya-qwen4
     return meta
 
 
-ENGINE_TARGETS = ("maya", "maya-ds4", "maya-mm3", "maya-hy4", "maya-ik2", "maya-ling", "maya-qwen4moe")
+ENGINE_TARGETS = ("maya", "maya-ds4", "maya-mm3", "maya-hy4", "maya-ik2", "maya-ling", "maya-qwen4moe",
+                  "maya-nemochonk")
 
 
 def target_of_exe(exe) -> str | None:
@@ -9826,6 +9835,8 @@ def _set_up(a, prev: dict) -> Path | None:
         return set_up_ling(a, prev)
     if family == "qwen4moe":
         return set_up_qwen4moe(a, prev)
+    if family == "nemochonk":
+        return set_up_nemochonk(a, prev)
     inst = prev.get("installer") or {}
     prev_args = prev.get("args") or []
     prev_ctx = int(prev_args[prev_args.index("--max-context") + 1]) if "--max-context" in prev_args[:-1] else None
@@ -16095,6 +16106,464 @@ def set_up_qwen4moe(a, prev: dict) -> Path | None:
     return cfg_path
 
 
+# NemoChonk-Nano-95B-A7B-Preview (the "nemochonk" family, engine maya-nemochonk): Mistral's 95.2B/6.7B-active Preview
+# read in place as Maya's lossless Maya-L GGUF (MXFP4 routed experts + BF16 dense, inline MTP block, 1M trained
+# context).  Kestrel took the engine from upstream v1.2.35 and ships it on the AMD/HIP path alone - the one route it
+# is measured on here (a Radeon AI PRO R9700 gfx1201 leading, a Ryzen AI Max+ 395's 8060S gfx1151 as its expert
+# helper, native TheRock ROCm 10.2).  Upstream also builds it for CUDA, Intel SYCL and the CPU; Kestrel offers none
+# of those for this model, so the branches below that could reach them are guarded by check_pc, which turns any
+# other backend away for this family.
+NEMOCHONK = Q.MODEL["nemochonk"]
+NEMOCHONK_SHOWN = Q.SHOWN["nemochonk"]
+NEMOCHONK_EXE = BUILD / ("maya-nemochonk.exe" if WIN else "maya-nemochonk")
+NEMOCHONK_MODEL_NAME = "nemochonk-nano-95b"
+NEMOCHONK_DIR = "maya-nemochonk"
+NEMOCHONK_MANIFEST = ROOT / "tools" / "nemochonk" / "download.json"
+NEMOCHONK_QUANTS = {k: Q.full_name("nemochonk", k) for f, k, _, _ in Q.QUANTS if f == "nemochonk"}
+NEMOCHONK_SAMPLING, NEMOCHONK_EFFORT = Q.MODEL_DEFAULTS["nemochonk"]
+# What Kestrel offers on the Context setting.  The model is trained to 1M and the engine takes up to 1048576, but a
+# size nobody has run on this hardware is not something to put on a picker: 262144 is the largest context measured on
+# the R9700 + 8060S rig (Phase 13B/13F, and it is marked experimental on the Models page), and 524288 / 1048576 are
+# left out entirely rather than offered and untested.  A user who wants them sets the context by hand.
+NEMOCHONK_CONTEXTS = (8192, 32768, 65536, 131072, 262144)
+NEMOCHONK_DEFAULT_CONTEXT = 32768
+NEMOCHONK_EXPERIMENTAL_CONTEXT = 262144        # (measured here; the Models page says so, and it is not the default)
+NEMOCHONK_KV_AUTO_SWITCH = 524288              # (AUTO: F16 cache up to here, Q8 above it - all offered sizes are F16)
+# Per-sparse-layer KV byte rates for NemoChonk-Nano-95B (8 sparse trunk + 1 MTP = 9 sparse layers):
+# K (256) + V (256): 1024 B/tok in f16, 544 B/tok in q8_0; sparse indexer keys (128): 256 B/tok in f16, 136 B/tok in q8_0.
+NEMOCHONK_KV_F16_ROW = 1024
+NEMOCHONK_KV_Q8_ROW = 544
+NEMOCHONK_IDX_F16_ROW = 256
+NEMOCHONK_IDX_Q8_ROW = 136
+NEMOCHONK_KEPT_FLAGS = ("--cpu-threads", "--reserve-gb", "--prefill-chunk", "--ram-gb", "--expert-cache",
+                        "--layer-split", "--eos", "--spec-min-p", "--kv-streaming", "--kv-resident")
+# What maya-nemochonk keeps out of a discrete card's VRAM besides the weights: its KV and sparse-index caches, the
+# CUDA-graph/HIP-graph captures and the activations.  The RAM tier is sized from what is left for the experts, so
+# this number is the difference between a tier that holds the model and one that spills.
+NEMOCHONK_VRAM_KEEP_GB = 6.0
+# RAM the tier never counts on: the OS, the desktop, the server, the engine's own buffers, and the page cache the next
+# process will want back.  Measured on the reference rig, where the same 128 GiB machine showed 17 GiB "available"
+# straight after a 57.7 GB model had been read through that cache.
+NEMOCHONK_RAM_HEADROOM_GB = 12.0
+NEMOCHONK_RAM_TIER_MIN_GB = 8.0                # (below this the experts thrash anyway; give the engine its floor)
+
+
+def nemochonk_normalize_kv(kv: str | None) -> str:
+    """--kv / the config's cache type in the one spelling maya-nemochonk takes: auto | f16 | q8."""
+    k = str(kv or "auto").strip().lower()
+    if k in ("q8", "q8_0", "int8"):
+        return "q8"
+    if k in ("f16", "f32", "fp16", "bf16"):
+        return "f16"
+    return "auto"
+
+
+def nemochonk_kv_bytes(ctx: int, kv: str = "auto", layers: int = 9) -> int:
+    """Planned KV + sparse-indexer cache bytes for NemoChonk at ctx tokens across `layers` sparse layers (8 trunk + 1 MTP).
+
+    AUTO (the default) keeps F16 cache up to NEMOCHONK_KV_AUTO_SWITCH tokens, then Q8 - but it never plans *below*
+    what a Q8 cache would cost at the same context, so the per-layer rate is the larger of the two.  The indexer
+    stays F16 in both modes.  Every byte here is real memory the engine reserves at start, which is why the RAM tier
+    is sized with it taken out (nemochonk_ram_tier_gb)."""
+    mode = nemochonk_normalize_kv(kv)
+    n = max(0, int(ctx))
+    if mode == "f16":
+        per_layer = n * (NEMOCHONK_KV_F16_ROW + NEMOCHONK_IDX_F16_ROW)
+    elif mode == "q8":
+        per_layer = n * (NEMOCHONK_KV_Q8_ROW + NEMOCHONK_IDX_Q8_ROW)
+    else:                                       # auto: max(min(n, switch) * f16_row, n * q8_row) for the KV part
+        kv_part = max(min(n, NEMOCHONK_KV_AUTO_SWITCH) * NEMOCHONK_KV_F16_ROW, n * NEMOCHONK_KV_Q8_ROW)
+        idx_part = n * NEMOCHONK_IDX_F16_ROW
+        per_layer = kv_part + idx_part
+    return int(per_layer * layers)
+
+
+def nemochonk_ram_tier_gb(pc: dict, ctx: int, kv: str, weights_gb: float) -> tuple:
+    """An explicit --ram-gb for maya-nemochonk's RAM expert tier, and the note to show with it: (GiB or None, str).
+
+    Left alone the engine sizes that tier from MemAvailable read at its own start.  On the rig Kestrel validates on
+    that read came back at 17 GiB on a 128 GiB machine - the 57.7 GB model had just been read through the page cache,
+    with the desktop and the server live - and the tier it planned was a fifth of what the model needs: 8.6 tok/s
+    with 55 GiB sitting unused (Phase 13B; the same trap, found again in Phase 13F).  A machine's *free* RAM at one
+    instant is not its *usable* RAM, so Kestrel sizes the tier from what the machine has:
+
+        total RAM
+          - NEMOCHONK_RAM_HEADROOM_GB, and the KV and sparse-index cache this context and cache type reserves
+          - capped at what the experts actually still need once the discrete card has held its share
+
+    The cap matters as much as the floor: a tier bigger than the model needs is RAM the desktop cannot get back, and
+    a tier over the machine's total is how a run dies in the OOM killer.  So this is never one number written down
+    for one machine - it is this PC's RAM, this context, this cache type and these cards.
+
+    A value the user set by hand wins: --ram-gb is in NEMOCHONK_KEPT_FLAGS, so a config's own number survives a
+    re-setup, and --env reaches the engine as it does every other.  Returns (None, note) when the machine's RAM
+    cannot be read at all, which leaves the engine's own plan standing.
+    """
+    total, _avail = mem_gb()
+    if total <= 0:
+        return None, "this PC's RAM could not be read: the engine will size its own RAM tier"
+    gpus = pc.get("gpus") or []
+    # what the discrete card(s) can hold of the experts; an APU's shared memory is the RAM tier itself, not a tier
+    vram_for_weights = sum(max(0.0, float(g.get("vram_gb") or 0.0) - NEMOCHONK_VRAM_KEEP_GB)
+                           for g in gpus if not hip_unified_memory(g))
+    kv_gib = nemochonk_kv_bytes(ctx, kv) / (1 << 30)
+    need = max(0.0, float(weights_gb or 0.0) - vram_for_weights)
+    safe = total - NEMOCHONK_RAM_HEADROOM_GB - kv_gib
+    if safe < NEMOCHONK_RAM_TIER_MIN_GB:
+        warn(f"only {safe:.1f} GiB of this PC's {total:.0f} GiB RAM is free of headroom and cache for NemoChonk's "
+             f"experts: the model will spill to SSD and decode slowly. A smaller quant, or a shorter context, fits")
+        return max(1.0, safe), f"only {safe:.1f} GiB safely free of {total:.0f} GiB"
+    tier = min(max(need, NEMOCHONK_RAM_TIER_MIN_GB), safe)
+    note = (f"{tier:.1f} GiB of {total:.0f} GiB RAM (the experts need {need:.1f} GiB once the card holds "
+            f"{vram_for_weights:.1f} GiB; {kv_gib:.1f} GiB KV cache and {NEMOCHONK_RAM_HEADROOM_GB:.0f} GiB headroom "
+            "kept free)")
+    if need > safe:
+        warn(f"{NEMOCHONK_SHOWN} at {context_label(ctx)} wants {need:.1f} GiB of RAM for its experts and only "
+             f"{safe:.1f} GiB is safely free: some experts stay on SSD and decode will be slower. "
+             f"Pass --ram-gb {min(need, total - NEMOCHONK_RAM_HEADROOM_GB):.0f} to use more of this PC, "
+             "or set a shorter context")
+        note += f" - SHORT by {need - safe:.1f} GiB, experts will spill"
+    return tier, note
+
+
+def nemochonk_table(key: str | None) -> str | None:
+    """The tools/nemochonk/download.json table name for a setup key ("maya-l" -> "NemoChonk-Nano-95B-A7B-Preview-Maya-L")."""
+    return NEMOCHONK_QUANTS.get(str(key or "").lower())
+
+
+def nemochonk_published(key: str | None = "maya-l") -> bool:
+    """Whether tools/nemochonk/download.json pins a commit and files for this size."""
+    name = nemochonk_table(key)
+    if not name or not NEMOCHONK_MANIFEST.is_file():
+        return False
+    man = read_json(NEMOCHONK_MANIFEST)
+    q = (man.get("quants") or {}).get(name) or {}
+    return bool(man.get("repo") and man.get("revision") and q.get("files"))
+
+
+def nemochonk_entry(key: str = "maya-l") -> dict:
+    """A NemoChonk size in offer_download's form (tools/nemochonk/download.json: pinned commit, sizes and sha256)."""
+    man, name = read_json(NEMOCHONK_MANIFEST), nemochonk_table(key)
+    q = (man.get("quants") or {}).get(name or "") or {}
+    files = q.get("files") or {}
+    if not name or not files:
+        fail(f"{NEMOCHONK_MANIFEST} lists no files for {Q.shown('nemochonk', key)}",
+             "pass --model nemochonk-maya-l or --model-dir <folder with the .gguf shards>")
+    return {"about": f"{Q.shown('nemochonk', key)}: Mistral 5 Nano Preview ({q.get('about') or 'GGUF'}); "
+                     f"{man.get('license', 'Mistral 5 Ecosystem Open-Weight License')}",
+            "quant_about": q.get("about") or "GGUF",
+            "format": "nemochonk-gguf", "repo": man.get("repo", ""), "revision": man.get("revision", ""),
+            "folder": q.get("folder", man.get("folder", "")),
+            "files": {k: int(v[0]) for k, v in files.items()}, "sha256": {k: str(v[1]) for k, v in files.items()},
+            "gguf": next(iter(files)), "download_gb": sum(int(v[0]) for v in files.values()) / 1e9,
+            "memory_gb": sum(int(v[0]) for v in files.values()) / (1024 ** 3)}
+
+
+def nemochonk_vision_model() -> dict | None:
+    """The BF16 vision projector (mmproj) from tools/nemochonk/download.json, or None when absent."""
+    if not NEMOCHONK_MANIFEST.is_file():
+        return None
+    man = (read_json(NEMOCHONK_MANIFEST).get("vision") or {})
+    files = man.get("files") or {}
+    if not files or not man.get("repo") or not man.get("revision"):
+        return None
+    return {"about": f"{NEMOCHONK}'s BF16 vision projector (mmproj)", "format": "mmproj",
+            "repo": man["repo"], "revision": man["revision"], "folder": man.get("folder", ""),
+            "files": {k: int(v[0]) for k, v in files.items()}, "sha256": {k: str(v[1]) for k, v in files.items()},
+            "download_gb": sum(int(v[0]) for v in files.values()) / 1e9}
+
+
+def nemochonk_about() -> str:
+    return ("Mistral's NemoChonk-Nano-95B-A7B-Preview (95.2B total, 6.7B active, 1M context, built-in MTP) on "
+            "Maya's Maya-L GGUF: MXFP4 routed experts with BF16 dense layers, read in place.  Kestrel runs it as an "
+            "EXPERIMENTAL model on AMD only (a HIP build, RDNA3/RDNA4); it is not the recommended model, and "
+            "DeepSeek-V4.1-Flash stays that.  It reads pictures through the model's own vision projector, and its "
+            "engine carries the Project Maya Attribution License.")
+
+
+def nemochonk_find_gguf_and_mmproj(folder: Path, key: str | None = None) -> tuple:
+    """Locate the main NemoChonk GGUF (part 1 of a split set, or a single file) and the optional mmproj in folder."""
+    gguf, mmproj = None, None
+    tier_dir = {"maya-l": "Maya-L", "maya-m": "Maya-M", "maya-s": "Maya-S"}.get(str(key or "").lower())
+    subs = [folder]
+    if tier_dir:
+        subs.append(folder / tier_dir)
+    for dname in ("Maya-L", "Maya-M", "Maya-S", "vision"):
+        p = folder / dname
+        if p not in subs:
+            subs.append(p)
+    for sub in subs:
+        if not sub.is_dir():
+            continue
+        for p in sorted(sub.glob("*.gguf")):
+            low = p.name.lower()
+            if "mmproj" in low:
+                if mmproj is None:
+                    mmproj = p
+                continue
+            if low.startswith("mtp-"):
+                continue
+            m = SHARD_RE.search(p.name)
+            if m and int(m.group(1)) != 1:
+                continue
+            if gguf is None:
+                gguf = p
+    return gguf, mmproj
+
+
+def nemochonk_engine_flags(exe: Path | None = None) -> set:
+    """Flags the built maya-nemochonk --help advertises (empty set when the binary is missing or fails): a config
+    must not pass a switch an older build of the engine would stop on."""
+    p = exe or NEMOCHONK_EXE
+    if not p.is_file():
+        return set()
+    try:
+        r = subprocess.run([str(p), "--help"], capture_output=True, text=True, timeout=15)
+        return set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", (r.stdout or "") + "\n" + (r.stderr or "")))
+    except OSError:
+        return set()
+
+
+def nemochonk_default_drafting(pc: dict) -> str:
+    """Drafting maya-nemochonk starts with on this PC.  The MTP block is in the GGUF; whether using it pays is a
+    hardware question.  On the AMD route Kestrel measures it: on the R9700 + 8060S rig MTP drafting is a win with the
+    experts in RAM and VRAM, so 'auto' (the engine decides, and says so in its start-up log).  'off' is what a
+    single card pulling its experts over PCIe wants - verifying a draft multiplies those transfers - which is not a
+    machine Kestrel offers this model on, so it is only reachable here by --drafting off."""
+    return "auto"
+
+
+def nemochonk_platform_args(pc: dict, gguf: Path, ctx: int, kv: str, drafting: str, mmproj: Path | None = None,
+                            engine_flags: set | None = None, ram_gb: float | None = None) -> list:
+    """maya-nemochonk --serve's arguments, from this PC's check_pc result.
+
+    The AMD/HIP lane is the one Kestrel builds and measures, and it is the only one check_pc lets this family
+    through.  What it passes, and why:
+    - --backend hip, --max-context, --kv: this PC's card(s), the chosen context and cache type.
+    - --gpus 0..N-1 when several cards were selected: child_env renumbers the visible cards through
+      HIP_VISIBLE_DEVICES, so the engine's own ordinals are 0-based, not the physical ids the config stored.
+    - --reserve-gb on an all-discrete AMD PC: headroom for the compositor, as upstream's HIP lane does.  A PC with an
+      APU in it gets none - the APU's shared memory is where the experts live, and reserving from it starves them.
+    - --ram-gb, when one can be computed: see nemochonk_ram_tier_gb.  Upstream leaves this out and lets the engine
+      read MemAvailable at its own start; on our rig that read is what produced the 8.6 tok/s plan.
+    - --mmproj only if the built engine advertises it, so a config never stops an older engine on a switch it lacks.
+    """
+    gpus = pc.get("gpus") or []
+    args = ["--serve", "--backend", "hip", "--model", str(gguf),
+            "--max-context", str(int(ctx)), "--kv", nemochonk_normalize_kv(kv)]
+    if len(gpus) > 1:
+        args += ["--gpus", ",".join(str(i) for i in range(len(gpus)))]
+    if gpus and not any(hip_unified_memory(g) for g in gpus):
+        res = max(2.0, hip_reserve_mib(gpus) / 1024.0)
+        args += ["--reserve-gb", f"{res:.1f}"]
+    if ram_gb:
+        # an integer, floored: the engine's --ram-gb takes whole GiB (strtoll over the whole string, so "30.0" is
+        # refused outright), and a tier is a budget - rounding a 30.9 up to 31 would promise RAM the headroom
+        # already counted as kept free
+        args += ["--ram-gb", str(max(1, int(ram_gb)))]
+    args += ["--drafting", drafting if drafting in ("auto", "mtp", "off") else "off"]
+    if mmproj is not None and (engine_flags is None or "--mmproj" in engine_flags):
+        args += ["--mmproj", str(mmproj)]
+    return args
+
+
+def nemochonk_tokenizer_step(a, home: Path, gguf: Path) -> Path:
+    """Extract the Tekken tokenizer and the model's own chat_template.jinja from shard 1 into <home>/tokenizer."""
+    step(6, "the tokenizer")
+    out = home / NEMOCHONK_DIR / "tokenizer"
+    need = ("vocab.json", "merges.txt", "token_type.json", "tokenizer.json", "chat_template.jinja")
+    if all((out / n).is_file() for n in need) and not getattr(a, "rebuild", False):
+        ok(f"tokenizer already extracted: {out}")
+        return out
+    out.mkdir(parents=True, exist_ok=True)
+    script = ROOT / "tools" / "nemochonk_extract_tokenizer.py"
+    r = subprocess.run([sys.executable, str(script), str(gguf), str(out)], capture_output=True, text=True)
+    if r.returncode != 0:
+        fail(f"failed to extract NemoChonk tokenizer from {gguf.name}", (r.stderr or r.stdout or "").strip())
+    ok(f"tokenizer extracted: {out}")
+    return out
+
+
+def write_config_nemochonk(a, pc: dict, meta: dict | None, gguf: Path, tok: Path, ctx: int, kv: str, drafting: str,
+                           models_root: Path, home: Path, mmproj: Path | None, prev: dict,
+                           key: str | None = "maya-l") -> Path:
+    """Write maya-nemochonk-maya-l.json (or maya-nemochonk.json for a user's own GGUF) and its start script."""
+    step(8, "the configuration and the start script")
+    cfg_path = ROOT / f"{Q.config_stem('nemochonk', key)}.json"
+    before = {str(cfg_path): cfg_path.read_text(encoding="utf-8-sig")} if cfg_path.exists() else {}
+    old = read_json(cfg_path) if cfg_path.exists() else {}
+    gpus = [int(g["index"]) for g in pc.get("gpus") or []]
+    flags = nemochonk_engine_flags(NEMOCHONK_EXE)
+    use_mmproj = mmproj if (mmproj is not None and not getattr(a, "no_vision", False)) else None
+    weights_gb = nemochonk_entry(key)["memory_gb"] if nemochonk_published(key) else 0.0
+    ram_gb, ram_note = nemochonk_ram_tier_gb(pc, ctx, kv, weights_gb)
+    if ram_gb is not None and getattr(a, "ram_gb", None):
+        ram_gb, ram_note = float(a.ram_gb), f"{a.ram_gb} GiB (--ram-gb, as you set it)"
+    if ram_note:
+        ok(f"RAM expert tier: {ram_note}")
+    args = nemochonk_platform_args(pc, gguf, ctx, kv, drafting, mmproj=use_mmproj, engine_flags=flags, ram_gb=ram_gb)
+    kept = keep_args([str(x) for x in old.get("args") or []], args, NEMOCHONK_KEPT_FLAGS)
+    if getattr(a, "vram_reserve_mib", None) is not None:
+        put = set_vram_reserve(args, "nemochonk", a.vram_reserve_mib)
+        kept = [k for k in kept if not k.startswith("--reserve-gb ")]
+        ok(f"VRAM kept free on each GPU: {a.vram_reserve_mib} MiB (--vram-reserve-mib: {put})")
+    quant_name = nemochonk_table(key) or "local"
+    inst = {"family": "nemochonk", "quant": quant_name, **({"nemochonk_quant": key} if key else {}),
+            "mtp": "builtin", "drafting": drafting}
+    sampling, effort = Q.model_defaults({"installer": inst})
+    cfg = {"exe": str(NEMOCHONK_EXE), "backend": pc.get("backend", "hip"), "gpu": gpus, "args": args, "cwd": str(ROOT),
+           "tokenizer": str(tok), "chat_template": str(tok / "chat_template.jinja"),
+           "model_name": old.get("model_name") or NEMOCHONK_MODEL_NAME,
+           # the port this install already answers on wins over a bare default: re-running the setup must not move
+           # a user's endpoint out from under them (--port given now does, and keep_server_settings keeps the rest)
+           "port": getattr(a, "port", None) or old.get("port") or 8080,
+           "sampling": sampling, "reasoning_effort": effort,
+           # the ROCm user-space libraries this engine starts on: the same per-model runtime selection every other
+           # Kestrel engine gets from the build's stamp (serve/server.py:child_env puts them in LD_LIBRARY_PATH), so a
+           # 10.2-built engine and a 10.1-built one can live in one install
+           "lib_dirs": (meta or {}).get("lib_dirs") or old.get("lib_dirs") or [],
+           "log": str(cfg_path.with_suffix(".log"))}
+    kept += keep_server_settings(cfg, old, a, ())
+    cfg["installer"] = {**inst, "models_dir": str(models_root), "model_dir": str(home),
+                        "written": time.strftime("%Y-%m-%d %H:%M")}
+    env = dict(old.get("env") or {})
+    env.update(parse_env(getattr(a, "env", None) or []))
+    if env:
+        cfg["env"] = env
+    for k in ("host", "api_key"):
+        if getattr(a, k, None):
+            cfg[k] = getattr(a, k)
+    if kept:
+        ok("kept from the config before: " + ", ".join(kept))
+    cfg_path.write_text(json.dumps(N.env_out(cfg), indent=1), encoding="utf-8")
+    if before:
+        keep_config_backups(before)
+    ok(f"config: {cfg_path}")
+    ok(f"start script: {write_run_script(cfg_path, cfg['port'])}")
+    return cfg_path
+
+
+def choose_nemochonk_quant(a, prev: dict) -> str:
+    """Which files of NemoChonk to use.  Kestrel publishes one size (Maya-L), so this answers itself; it keeps the
+    shape of the other models' choosers so a measured Maya-M can be offered later without reworking it."""
+    if getattr(a, "nemochonk_quant", None):
+        return a.nemochonk_quant
+    keys = [k for k in NEMOCHONK_QUANTS if nemochonk_published(k)]
+    before = (prev.get("installer") or {}).get("nemochonk_quant")
+    if getattr(a, "model_dir", None):
+        gguf, _ = nemochonk_find_gguf_and_mmproj(Path(a.model_dir).expanduser().resolve())
+        if gguf is not None:
+            for k in ("maya-s", "maya-m", "maya-l"):
+                if k in gguf.name.lower():
+                    return k
+        return before if before in NEMOCHONK_QUANTS else "maya-l"
+    if len(keys) == 1:
+        return keys[0]
+    return before if before in NEMOCHONK_QUANTS else "maya-l"
+
+
+def set_up_nemochonk(a, prev: dict) -> Path | None:
+    """NemoChonk-Nano-95B-A7B-Preview setup, steps 1-8, on the AMD/HIP route Kestrel validates it on."""
+    if config_family(prev) != "nemochonk":
+        prev = {}
+    inst = prev.get("installer") or {}
+    a.gpus_before = prev.get("gpu")
+
+    pc = check_pc(a, "nemochonk")                      # 1
+    step(2, "your choices")                            # 2
+    key = choose_nemochonk_quant(a, prev)
+    prev_args = [str(x) for x in (prev.get("args") or [])]
+    prev_ctx = int(prev_args[prev_args.index("--max-context") + 1]) if "--max-context" in prev_args[:-1] else None
+    prev_kv = prev_args[prev_args.index("--kv") + 1] if "--kv" in prev_args[:-1] else "auto"
+    models_root = (Path(a.models_dir).expanduser().resolve() if getattr(a, "models_dir", None) else
+                   Path(inst["models_dir"]) if inst.get("models_dir") else ROOT.parent / "Maya-data" / "models")
+    d = (Path(a.model_dir).expanduser().resolve() if getattr(a, "model_dir", None) else
+         Path(inst["model_dir"]) if inst.get("model_dir") else models_root / NEMOCHONK)
+    kv_given = getattr(a, "kv", None)
+    kv = nemochonk_normalize_kv(kv_given) if kv_given else (nemochonk_normalize_kv(prev_kv) or "auto")
+    ctx = choose_context(a, prev_ctx, NEMOCHONK_CONTEXTS, NEMOCHONK_DEFAULT_CONTEXT)
+    draft_given = getattr(a, "drafting", None)
+    drafting = draft_given if draft_given in ("auto", "mtp", "off") else nemochonk_default_drafting(pc)
+    kv_gib = nemochonk_kv_bytes(ctx, kv) / (1 << 30)
+    ok(f"model: {Q.shown('nemochonk', key)} ({context_label(ctx)}, {nemochonk_normalize_kv(kv).upper()} cache "
+       f"~{kv_gib:.2f} GiB, drafting {drafting})")
+    if ctx >= NEMOCHONK_EXPERIMENTAL_CONTEXT:
+        warn(f"{context_label(ctx)} is the largest context Kestrel has measured here, and it is experimental: "
+             "DeepSeek-V4.1-Flash stays the recommended model for long work")
+    ok(f"model folder: {d}")
+
+    own_gguf, _ = nemochonk_find_gguf_and_mmproj(d, key) if getattr(a, "model_dir", None) else (None, None)
+    if own_gguf is None and nemochonk_published(key):
+        m_pre = nemochonk_entry(key)
+        shard_dir = d / m_pre["folder"] if m_pre.get("folder") else d
+        if not preflight_download(a, Q.shown("nemochonk", key, m_pre["download_gb"]), shard_dir,
+                                  [shard_dir / n for n in m_pre["files"]], m_pre, exe=NEMOCHONK_EXE):
+            return None
+        if not getattr(a, "no_vision", False):
+            vm_pre = nemochonk_vision_model()
+            if vm_pre is not None:
+                vdir_pre = d / vm_pre["folder"] if vm_pre.get("folder") else d
+                if not preflight_download(a, "the vision file", vdir_pre,
+                                          [vdir_pre / n for n in vm_pre["files"]], vm_pre):
+                    return None
+    else:
+        check_build_disk_space(NEMOCHONK_EXE, bool(getattr(a, "rebuild", False)))
+
+    llama = tools_step(a)                              # 3
+    meta = build_step(a, pc, llama, "maya-nemochonk")  # 4
+    if not NEMOCHONK_EXE.exists():
+        fail(f"the engine was not built ({NEMOCHONK_EXE})", "the reason is in the build's messages above")
+
+    step(5, f"the model ({Q.shown('nemochonk', key)})")
+    if own_gguf is not None:
+        gguf = own_gguf
+        ok(f"using local GGUF: {gguf}")
+    else:
+        m = nemochonk_entry(key)
+        shard_dir = d / m["folder"] if m.get("folder") else d
+        files = [shard_dir / n for n in m["files"]]
+        missing = [x for x in files if file_incomplete(m, x)]
+        if missing and not offer_download(a, Q.shown("nemochonk", key, m["download_gb"]), shard_dir, missing, m):
+            return None
+        for x in files:
+            if not sha256_checked(x, m["sha256"][x.name]):
+                x.unlink(missing_ok=True)
+                fail(f"{x}: sha256 mismatch against tools/nemochonk/download.json (removed)", "run the setup again")
+        gguf = shard_dir / m["gguf"]
+
+    tok = nemochonk_tokenizer_step(a, d, gguf)         # 6
+
+    step(7, "images (the vision file)")                # 7
+    mmproj = None
+    if getattr(a, "no_vision", False):
+        ok("skipped (--no-vision): text only")
+    else:
+        vm = nemochonk_vision_model()
+        _, here_mm = nemochonk_find_gguf_and_mmproj(d)
+        # a user's own mmproj that is not one of the manifest's files is used as it stands; a manifest file that is
+        # partial or corrupt has to resume and pass its sha256, not be trusted because it is present
+        if here_mm is not None and (vm is None or here_mm.name not in vm["files"]):
+            mmproj = here_mm
+        elif vm is not None:
+            vdir = d / vm["folder"] if vm.get("folder") else d
+            vfiles = [vdir / n for n in vm["files"]]
+            fetch = [x for x in vfiles if file_incomplete(vm, x)]
+            if fetch and not offer_download(a, "the vision file", vdir, fetch, vm):
+                warn("the vision file was not downloaded: text only")
+            else:
+                for x in vfiles:
+                    if not sha256_checked(x, vm["sha256"][x.name]):
+                        x.unlink(missing_ok=True)
+                        fail(f"{x}: vision sha256 mismatch (removed)", "run the setup again")
+                mmproj = vfiles[0]
+        if mmproj is not None:
+            ok(f"vision file ready: {mmproj.name} ({mmproj.stat().st_size / 1e9:.2f} GB)")
+
+    cfg_path = write_config_nemochonk(a, pc, meta, gguf, tok, ctx, kv, drafting, models_root, d, mmproj, prev, key)
+    ablate_step(cfg_path, "nemochonk", models_root, a)
+    return cfg_path
+
+
 QWEN4_HIDDEN = 2048   # Qwen4-35B-A3B's hidden size: the size of its refusal direction
 
 
@@ -16180,6 +16649,15 @@ def model_option(a) -> str | None:
         a.model = QWEN4
         if key is not None:
             a.qwen4moe_quant = key
+        return None
+    if family == "nemochonk":
+        given = getattr(a, "nemochonk_quant", None)
+        if key is not None and given and given != key:
+            return (f"--model {a.model} is {Q.shown(family, key)}, but --nemochonk-quant says {given}: "
+                    "give one of them")
+        a.model = NEMOCHONK
+        if key is not None:
+            a.nemochonk_quant = key
         return None
     if family == "ling":
         if key is not None and not ling_listed(key):   # (a size in the table without files: not made yet)
@@ -16283,6 +16761,13 @@ def main() -> int:
                     help=f"Qwen3.8-Flash-Next's files: q5_k_m = {Q.shown('qwen', 'q5_k_m')} (peasantsmith's GGUF), "
                          f"{QWEN_UD} = Qwen3.8-Flash-Next in unsloth's UD-IQ2_XS GGUF (~81 GB with its vision tower; the same as --model "
                          "qwen-ud-iq2_xs)")
+    ap.add_argument("--nemochonk-quant", metavar="QUANT",
+                    help=f"{NEMOCHONK_SHOWN}'s files: {', '.join(NEMOCHONK_QUANTS)} (the same as --model "
+                         f"{NEMOCHONK_QUANTS and next(iter(NEMOCHONK_QUANTS))}); Kestrel publishes Maya-L alone")
+    ap.add_argument("--ram-gb", type=float, metavar="GB", default=None,
+                    help="NemoChonk: the size of the RAM tier its experts are read from, instead of the size the "
+                         "setup works out from this PC's RAM, the chosen context and the KV cache "
+                         "(the engine's own --ram-gb; a value already in the config is kept without this)")
     ap.add_argument("--qwen4moe-quant", metavar="QUANT",
                     help=f"{QWEN4_SHOWN}'s files: one of unsloth's {len(Q4S.OFFERED)} GGUF quants, by its name "
                          f"({Q4S.OFFERED[0]} ... {Q4S.DEFAULT_QUANT} ... {Q4S.OFFERED[-1]}; the same as --model "

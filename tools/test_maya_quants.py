@@ -51,6 +51,8 @@ IDS = {
     "ling-3.2-air-maya-s": ("ling", "maya-s", "Ling-3.2-air · Maya-S"),
     "ling-3.2-air-maya-m": ("ling", "maya-m", "Ling-3.2-air · Maya-M"),
     "ling-3.2-air-maya-l": ("ling", "maya-l", "Ling-3.2-air · Maya-L"),
+    # (NemoChonk on maya-nemochonk: Maya-L, the one size validated here on the AMD path)
+    "nemochonk-maya-l": ("nemochonk", "maya-l", "NemoChonk Nano 95B-A7B · Maya-L"),
 }
 
 
