@@ -1000,31 +1000,39 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
     messages = []
     system = req.get("system")
     if system:
-        text = "\n\n".join(_text_of([part]) for part in system) if deepseek and isinstance(system, list) else _text_of(system)
+        system = _sanitize_content(system)
+        if isinstance(system, list):
+            text = "\n\n".join(_text_of([part]) for part in system) if deepseek else _text_of(system)
+        else:
+            text = system
         messages.append({"role": "system", "content": text})
     for m in req.get("messages", []):
         content = m.get("content")
         if isinstance(content, str):
             messages.append({"role": m["role"], "content": content})
             continue
+        content = _sanitize_content(content)
         if m.get("role") == "user" and _has_media(content) and not any(
                 isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
             messages.append({"role": "user", "content": _sanitize_content(_parts_of(content))})
             continue
+        blocks = content if isinstance(content, list) else ([{"type": "text", "text": content}] if content else [])
+        if not blocks and m.get("role") in ("user", "assistant"):
+            messages.append({"role": m["role"], "content": ""})   # (an all-junk list keeps the turn, empty)
+            continue
         if deepseek and m.get("role") == "user":
             # The reference encoder sorts only tool-result positions by the IDs
             # of the preceding assistant calls, retaining surrounding text.
-            blocks = _sanitize_content(copy.deepcopy(content))   # (the encoder's content_blocks need well-formed
-            #  dict parts, and stay a copy of what the client sent: as long as this prompt lives the client's own
-            #  blocks are not touched by anything downstream does to them)
-            messages.append({"role": "user", "content_blocks": blocks if isinstance(blocks, list) else
-                             ([{"type": "text", "text": blocks}] if blocks else [])})
+            messages.append({"role": "user", "content_blocks": copy.deepcopy(blocks)})
+            # (the encoder's content_blocks need well-formed dict parts, and stay a copy of what the client
+            #  sent: as long as this prompt lives the client's own blocks are not touched by what the
+            #  encoder and template rendering do to them)
             continue
         text, reasoning, calls = [], [], []
         # (media_parts only for a template that takes a turn's parts as they are, NemoChonk's: every other model keeps
         # the joined text it has always been given)
         media_parts = [] if nemochonk else None
-        for block in content or []:
+        for block in blocks:
             kind = block.get("type")
             if kind == "text":
                 t = block.get("text", "")
@@ -1036,7 +1044,8 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
             elif kind in VIDEO_PARTS and media_parts is not None:
                 media_parts.append({"type": "video", "source": _video_source(block)})
             elif kind == "thinking":
-                reasoning.append(block.get("thinking", ""))
+                t = block.get("thinking")
+                reasoning.append(t if isinstance(t, str) else "" if t is None else str(t))
             elif kind == "tool_use":
                 call = {"function": {"name": block.get("name"), "arguments": block.get("input") or {}}}
                 if deepseek:
@@ -1045,7 +1054,7 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
                     call["id"] = block["id"]
                 calls.append(call)
             elif kind == "tool_result":
-                messages.append({"role": "tool", "content": _parts_of(block.get("content"))})
+                messages.append({"role": "tool", "content": _parts_of(_sanitize_content(block.get("content")))})
                 if (glm_dsa or inkling or qwen4 or nemochonk) and block.get("tool_use_id"):
                     messages[-1]["tool_call_id"] = block["tool_use_id"]
                 if block.get("is_error") is True:      # (as in openai_to_messages: the client's own word on it)

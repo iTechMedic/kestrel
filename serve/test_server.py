@@ -586,6 +586,37 @@ class StableToolOrder(unittest.TestCase):
             {"messages": [{"role": "user", "content": [{"type": "text", "text": "part"}]}]}, deepseek=True)
         encode_messages(msgs, thinking_mode="chat")
 
+    def test_anthropic_malformed_content_all_roles_and_templates(self):
+        # the #2087 revision (fd5ccb5b): the same malformed shapes on anthropic_to_messages' other branches -
+        # non-deepseek and assistant/tool roles, plus a malformed system list - must normalize instead of
+        # reaching .get/.join.
+        from serve.ds41_encoding import encode_messages
+        from serve.frontend import anthropic_to_messages
+        malformed = (["hi"], [["hi"]], 123, 1.5, True, {"a": 1},
+                     [{"type": "text", "text": 123}], [{"type": "text", "text": None}],
+                     [{"type": "thinking", "thinking": 123}],
+                     [{"type": "tool_result", "tool_use_id": "t", "content": 123}],
+                     [{"type": "tool_result", "tool_use_id": "t", "content": ["hi"]}])
+        for bad in malformed:
+            for deepseek in (False, True):
+                for role in ("user", "assistant"):
+                    with self.subTest(bad=bad, deepseek=deepseek, role=role):
+                        req = {"messages": [{"role": "user", "content": "hi"},
+                                            {"role": role, "content": bad}]}
+                        msgs, _, _ = anthropic_to_messages(req, deepseek=deepseek)
+                        if deepseek:
+                            encode_messages(msgs, thinking_mode="chat")     # the encoder takes every normalized shape
+                        for msg in msgs:
+                            if isinstance(msg.get("content"), list):
+                                self.assertTrue(all(isinstance(part, dict) for part in msg["content"]))
+                            if isinstance(msg.get("content_blocks"), list):
+                                self.assertTrue(all(isinstance(part, dict) for part in msg["content_blocks"]))
+                            if msg.get("role") != "tool":
+                                self.assertIsInstance(msg.get("content", ""), str)
+        msgs, _, _ = anthropic_to_messages({"system": [{"type": "text", "text": 123}, "junk"],
+                                            "messages": [{"role": "user", "content": "hi"}]})
+        self.assertEqual((msgs[0]["role"], msgs[0]["content"]), ("system", "123"))
+
     def test_deepseek_normalization_keeps_what_a_valid_request_sends(self):
         # the same normalization, on what it must not touch: tool calls and their results, an image's source, a
         # reasoning block, a namespaced tool name, and a literal image placeholder in the text (which the encoder
