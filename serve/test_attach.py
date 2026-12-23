@@ -14,6 +14,7 @@ import json
 import shutil
 import struct
 import sys
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -296,7 +297,226 @@ class PurePdf(unittest.TestCase):
         self.assertEqual(pdf_text.text_pages(pdf), ["before after"])
 
 
+
+class HostileInputs(unittest.TestCase):
+    """Malformed PDF, Office and RTF input: each of these used to hang (regex backtracking, quadratic scans, form
+    fan-out, a zero-width map) or escape as MemoryError / TypeError / ValueError."""
+
+    def _page(self, content: bytes, extra_objs: list[bytes] | None = None, content_extra: str = "",
+              flate: bool = True) -> bytes:
+        objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+                b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R >>",
+                _stream(content, content_extra, flate)] + (extra_objs or [_stream(TOUNICODE)])
+        return _pdf(objs)
+
+    def test_long_digit_run_is_not_a_number(self):
+        t0 = time.monotonic()
+        tok = pdf_text.Lexer(b"1" * 160000 + b"x").token()      # (the old number regex backtracked for ~100 s)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertIsInstance(tok, pdf_text.Op)
+        self.assertEqual(len(tok), 160001)
+
+    def test_object_body_is_not_rescanned_for_objects(self):
+        data = b"%PDF-1.4\n" + b"".join(b"%d 0 obj (" % i for i in range(3000))
+        t0 = time.monotonic()
+        d = pdf_text.Document(data)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertEqual(len(d.objects), 1)
+
+    def test_trailer_flood_does_not_take_seconds(self):
+        t0 = time.monotonic()
+        d = pdf_text.Document(b"%PDF-1.4\n" + b"trailer<<" * 20000)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertEqual(d.trailers, [])
+
+    def test_lzw_stream_does_not_grow_a_bignum(self):
+        raw = b"%PDF-1.4\n1 0 obj\n<< /Length 300000 /Filter /LZWDecode >>\nstream\n" + b"\x80" * 300000 + \
+              b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        d = pdf_text.Document(raw)
+        t0 = time.monotonic()
+        self.assertEqual(d.decode(d.objects[1]), b"")
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+    def test_zero_width_codespace_does_not_loop(self):
+        cmap = (b"1 begincodespacerange\n<A> <B>\nendcodespacerange\n"
+                b"1 beginbfchar\n<0001> <0041>\nendbfchar\n")
+        self.assertEqual(pdf_text.text_pages(self._page(b"BT /F1 12 Tf 72 700 Td <0001> Tj ET", [_stream(cmap)])),
+                         ["A"])
+
+    def test_unterminated_cmap_blocks_do_not_hang(self):
+        cmap = b"begincmap\n" + b"beginbfchar\n" * 20000
+        t0 = time.monotonic()
+        self.assertEqual(pdf_text.text_pages(self._page(b"BT /F1 12 Tf <01> Tj ET", [_stream(cmap)])), [""])
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+    def test_form_fan_out_is_bounded(self):
+        form = b"q " + b" /X Do" * 6 + b" Q"
+        objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /Resources << /XObject << /X 4 0 R >> >> /Contents 5 0 R >>",
+                b"<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] "
+                b"/Resources << /XObject << /X 4 0 R >> >> /Length " + str(len(form)).encode() +
+                b" >>\nstream\n" + form + b"\nendstream",
+                _stream(b"/X Do")]
+        t0 = time.monotonic()
+        with self.assertRaises(pdf_text.PdfError):
+            pdf_text.text_pages(_pdf(objs))
+        self.assertLess(time.monotonic() - t0, 2.0)
+
+    def test_malformed_cmap_values_fall_back(self):
+        for cmap in (b"1 beginbfchar\n<A> <0041>\nendbfchar",
+                     b"1 beginbfrange\n<> <> <0041>\nendbfrange",
+                     b"1 beginbfchar\n<0001> <00A>\nendbfchar"):
+            with self.subTest(cmap=cmap):
+                self.assertEqual(pdf_text.text_pages(self._page(b"BT /F1 12 Tf <01> Tj ET", [_stream(cmap)])), [""])
+        with self.assertRaises(pdf_text.PdfError):      # ("<0000> <FFFF> <FFFF>": base + span past its 2-byte width)
+            pdf_text._cmap(b"1 beginbfrange\n<0000> <FFFF> <FFFF>\nendbfrange")
+
+    def test_malformed_stream_parms_are_pdf_errors(self):
+        objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+                _stream(zlib.compress(b"\x00A"),
+                        "/Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns [1] >> ")]
+        self.assertEqual(pdf_text.text_pages(_pdf(objs)), [""])
+
+    def test_ascii_hex_content_starting_with_lt_is_not_an_operator(self):
+        raw = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" \
+              b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" \
+              b"3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>\nendobj\n" \
+              b"4 0 obj\n<< /Length 6 /Filter /ASCIIHexDecode >>\nstream\n<41>\nendstream\nendobj\n" \
+              b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        self.assertEqual(pdf_text.text_pages(raw), [""])
+
+    def test_bad_operands_do_not_escape(self):
+        self.assertEqual(pdf_text.text_pages(self._page(b"BT [1] Tf [1] Do (ok) Tj ET", [_stream(TOUNICODE)])),
+                         ["ok"])
+
+    def test_bad_base_encoding_does_not_crash(self):
+        objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+                b"<< /Type /Font /Subtype /Type1 /Encoding << /BaseEncoding [1] >> >>",
+                _stream(b"BT /F1 12 Tf (ok) Tj ET")]
+        self.assertEqual(pdf_text.text_pages(_pdf(objs)), ["ok"])
+
+    def test_glyph_code_point_past_unicode_is_replaced(self):
+        self.assertEqual(pdf_text.glyph_text("u110000"), "\ufffd")
+
+    def test_picture_with_bad_icc_n_is_ignored(self):
+        pdf = _pdf([b"<< /Type /Catalog /Pages 2 0 R >>",
+                    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    b"<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im 5 0 R >> >> /Contents 6 0 R >>",
+                    _stream(b"\0\0\0", "/N [1] "),
+                    _stream(b"\0\1\2\3", "/Type /XObject /Subtype /Image /Width 2 /Height 2 "
+                                           "/BitsPerComponent 8 /ColorSpace [/ICCBased 4 0 R] ", flate=False),
+                    _stream(b"/Im Do")])
+        self.assertEqual(pdf_text.page_pictures(pdf, 3), [])
+
+    def test_xlsx_long_column_letters_do_not_allocate(self):
+        data = _zip({"xl/workbook.xml": f'<workbook {R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/>'
+                                        f'</sheets></workbook>',
+                     "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Type="t" '
+                                                   f'Target="worksheets/sheet1.xml"/></Relationships>',
+                     "xl/worksheets/sheet1.xml":
+                         '<worksheet><sheetData><row><c r="AAAAAAA"><v>1</v></c></row></sheetData></worksheet>'})
+        self.assertEqual(ex("x.xlsx", data)["text"], "## Sheet: S\n1")
+
+    def test_odf_bad_repeat_counts_do_not_crash(self):
+        content = ('<office:document-content xmlns:office="urn:o" xmlns:text="urn:t" xmlns:table="urn:tab">'
+                   '<office:body><office:text><text:p>a<text:s text:c="abc"/>b</text:p>'
+                   '<table:table table:name="T"><table:table-row><table:table-cell '
+                   'table:number-columns-repeated="abc"><text:p>v</text:p></table:table-cell></table:table-row>'
+                   '</table:table></office:text></office:body></office:document-content>')
+        r = ex("x.odt", _zip({"mimetype": "application/vnd.oasis.opendocument.text", "content.xml": content},
+                             stored_first="mimetype"))
+        self.assertIn("a b", r["text"])
+        self.assertIn("v", r["text"])
+
+    def test_rtf_control_word_numbers(self):
+        r = ex("memo.rtf", b"{\\rtf1 \\uc-5 A\\u65 B}")      # (a negative \uc stepped the cursor backwards)
+        self.assertEqual(r["text"], "AAB")
+        self.assertIn("error", ex("memo.rtf", b"{\\rtf1 {\\u" + b"9" * 5000 + b"}}"))   # int() raise on long digits
+        self.assertIn("nested more than 10000", ex("memo.rtf", b"{\\rtf1 " + b"{" * 20000 + b"x" * 1)[
+            "error"]["message"])
+
+
 # ------------------------------------------------------------------ the APIs' file parts
+class BudgetsOnOrdinaryDocuments(unittest.TestCase):
+    """Kestrel, on top of upstream #2110: the new bounds are for crafted input, so what has to be proven here is the
+    other side of them - an ordinary document still comes through whole, a bound spent by one document is not spent
+    for the next one the same worker reads, and what the chat is told about a hostile file is still a plain message."""
+
+    def two_pages(self) -> bytes:
+        """A two-page PDF with a real text layer: what a Word export looks like, in miniature."""
+        head = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> "
+        page = lambda stream: (head + f"/Contents {stream} 0 R >>").encode()
+        return _pdf([b"<< /Type /Catalog /Pages 2 0 R >>",
+                     b"<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>",
+                     page(5),
+                     b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R >>",
+                     _stream(b"BT /F1 12 Tf 72 700 Td <002400250026> Tj ET"),      # ABC
+                     _stream(TOUNICODE),
+                     page(8),
+                     _stream(b"BT /F1 12 Tf 72 700 Td <00270028> Tj ET")])          # DE
+
+    def test_an_ordinary_pdf_still_comes_through_whole(self):
+        self.assertEqual(pdf_text.text_pages(self.two_pages()), ["ABC", "DE"])
+        r = ex("report.pdf", self.two_pages())
+        self.assertEqual(r["kind"], "text")
+        self.assertIn("ABC", r["text"])
+        self.assertIn("DE", r["text"])
+        self.assertFalse(r["truncated"])
+
+    def test_a_budget_spent_by_one_document_is_not_spent_for_the_next(self):
+        # a page that draws more operators than MAX_PAGE_OPS stops with its own error; the budgets live on the page,
+        # so the next attachment the same worker reads still has all of them
+        flood = b"BT /F1 12 Tf 72 700 Td " + b"(x) Tj " * (pdf_text.MAX_PAGE_OPS + 10) + b" ET"
+        bad = self._page_flooded(flood)
+        with self.assertRaises(pdf_text.PdfError) as cm:
+            pdf_text.text_pages(bad)
+        self.assertIn("too many operations", str(cm.exception))
+        self.assertEqual(pdf_text.text_pages(self.two_pages()), ["ABC", "DE"])
+
+    def _page_flooded(self, content: bytes) -> bytes:
+        return _pdf([b"<< /Type /Catalog /Pages 2 0 R >>",
+                     b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                     b"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+                     b"<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R >>",
+                     _stream(content), _stream(TOUNICODE)])
+
+    def test_a_deadline_is_the_documents_own(self):
+        # Document(data, deadline=...) is how a caller bounds one read; a document made afterwards is not already late
+        late = pdf_text.Document(self.two_pages(), deadline=time.monotonic() - 1)
+        with self.assertRaises(pdf_text.PdfError) as cm:
+            for _ in late.pages():
+                late.check_time()
+        self.assertIn("took over", str(cm.exception))
+        self.assertEqual(pdf_text.text_pages(self.two_pages()), ["ABC", "DE"])
+
+    def test_a_hostile_pdf_answers_the_chat_as_a_plain_error(self):
+        # the request worker's path is attach.extract, whose contract is {"error": {"message": ...}}: a crafted file
+        # that trips one of the bounds must come back as that message, not as an exception out of the worker
+        for name, data in (("flood.pdf", self._page_flooded(b"BT " + b"(x) Tj " * (pdf_text.MAX_PAGE_OPS + 10))),
+                           ("broken.pdf", b"%PDF-1.4\ntrailer<< /Size 1 /Root 1 0 R >>\nstartxref\n9\n%%EOF\n"),
+                           ("docx.docx", b"PK\x03\x04" + b"\x00" * 40),
+                           ("deep.rtf", b"{\\rtf1" + b"{" * 20000 + b"}" * 20000)):
+            with self.subTest(name=name):
+                r = ex(name, data)
+                self.assertIn("error", r)
+                self.assertIsInstance(r["error"]["message"], str)
+                self.assertTrue(r["error"]["message"])
+
+    def test_the_size_restrictions_are_unchanged(self):
+        # the bounds added for crafted input did not move the ones that were already here for large files
+        big = _zip({"word/document.xml": f"<w:document {W}><w:body><w:p><w:r><w:t>" + "a" * 2000 + "</w:t></w:r>"
+                    "</w:p></w:body></w:document>"})
+        with mock.patch.object(attach, "MEMBER_MAX", 1000):
+            self.assertIn("unpacks to more", ex("b.docx", big)["error"]["message"])
+
+
 class ApiParts(unittest.TestCase):
     def kw(self, **k):
         return {"want_images": True, "text_limit": LIMIT, **k}
