@@ -30,7 +30,7 @@ Other AMD setups (an RX 7900 XTX, two cards, a Strix Halo alone) work with the s
 | --- | --- |
 | 10.1, native | **supported and validated** - the install this guide's settings were written against, and the tested fallback |
 | 10.2, native | **validated** since 2026-12-21 for the DeepSeek 1214 Maya-XS route on these two cards, from an isolated, user-owned TheRock 10.2.0 user-space tree ([compatibility record](hardware-validation/PHASE12_ROCM_102_PRODUCTION.md)); the rig's primary DeepSeek development and testing target |
-| 10.2, container | **validated** in the Kestrel ROCm 10.2 dev container |
+| 10.2, container | **validated** in the Kestrel ROCm 10.2 dev container - still supported, and no longer the only way to run 10.2 |
 | any other native 10.2 install | **unverified** - another distribution, another package layout, another GPU pairing |
 
 Three things matter for a 10.2 install on a machine that also runs 10.1:

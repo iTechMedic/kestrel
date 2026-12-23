@@ -19,10 +19,14 @@ helper GPU, at contexts up to 256K. What each release changes: [releases](https:
   Maya-XS GGUF processed a 261,716-token prompt at 1,102 tokens/s and generated 62 tokens/s on a Radeon AI PRO
   R9700 with a Radeon 8060S helper under ROCm 10.1. This was an experimental run. Setup defaults to 32,768 tokens
   on that configuration.
-- **Validated on ROCm 10.1 and on native ROCm 10.2:** that rig runs 0.3.1 on ROCm 10.1 and, since
-  2026-12-21, on an isolated native ROCm 10.2 user-space install as well - both GPUs, DSpark drafting
-  and a 262,144-token context ([compatibility record](docs/hardware-validation/PHASE12_ROCM_102_PRODUCTION.md)).
-  ROCm 10.1 stays supported and is the tested fallback; other native ROCm 10.2 installs are unverified.
+- **Runs on ROCm 10.2 and on ROCm 10.1:** since 2026-12-21 the reference rig develops and tests its DeepSeek route
+  on a native ROCm 10.2 user-space install - an isolated, user-owned TheRock 10.2.0 tree, not AMD's packaged install -
+  both GPUs, DSpark drafting and a 262,144-token context
+  ([compatibility record](docs/hardware-validation/PHASE12_ROCM_102_PRODUCTION.md)).
+  ROCm 10.1 stays supported and validated, and is the tested fallback.  A model picks its ROCm by its own `lib_dirs`,
+  so engines on one PC can run different ROCm installs at the same time.  Other native ROCm 10.2 distributions and
+  other GPU pairings are unverified; the ROCm 10.2 dev container is still supported, it is just no longer the only
+  way to run 10.2.
 - **Plugs into your tools:** OpenAI- and Anthropic-compatible API with tool calls, ready for coding agents.
 - **Several requests at once:** up to 8 answered together with GLM-5.3-Flash, DeepSeek-V4.1-Flash and
   MiniMax-M3.1-Flash - for agents that run several sessions, or several people on one PC.
@@ -318,7 +322,7 @@ long prompts at full depth, with most of the model read from RAM and the SSD.
 | **GPU** | NVIDIA, compute capability 7.0 or newer (V100, RTX 20 and newer): one, or up to 16 that share the model. More VRAM is faster. Pascal (Tesla P40 / P100, GTX 10) is experimental, not validated yet. **AMD:** RX 7900 XT / XTX, Radeon AI PRO R9700 / RX 9070, Strix Halo and Gorgon Halo (Radeon 8060S / 8065S); RX 9060 XT, RX 6700 XT, RX 6800 / 6900 and Radeon PRO V620 / W6800 not validated yet; GLM-5.3-Flash and DeepSeek-V4.1-Flash (1214 and 1017) read pictures there too - [the AMD guide](docs/AMD_MAYA.md) |
 | **RAM** | Memory needs vary by model and context. Check the [model table](#the-models) before downloading. |
 | **Disk** | **A fast NVMe SSD** with room for the model (~75 GB for GLM-5.3-Flash · Maya-XS, ~100 GB for GLM-5.3-Flash · Maya-S, ~160 GB for GLM-5.3-Flash · Maya-L, ~283 GB for DeepSeek V4.1 1214 · Maya-XS, ~350 GB for DeepSeek V4.1 1017 · Maya-S, ~470 GB for unsloth's Q8 GGUF of 1017, ~95 GB for MiniMax M3.1 · Maya-XS, ~110 GB for Hy4-Flash · Maya-XS, ~200 GB for MiniMax-M3.1-Flash's EXL3 quant, ~20 GB for Inkling-2-Mini; DeepSeek's figures already include its drafter and picture encoder). Not a hard disk |
-| **System** | Linux (x86-64; a CPU with AVX2 is best), the NVIDIA driver, CUDA 12.x (CUDA 13 works for RTX 20 and newer, not for the V100 or Pascal), g++, Python 3.10+. Windows 10/11: [docs/WINDOWS.md](docs/WINDOWS.md). Not WSL2. AMD: system ROCm 7 or newer (the reference PCs run 7.x and 10.1, and 0.3.1 is validated on a native ROCm 10.2 user-space install too - [status](docs/hardware-validation/PHASE12_ROCM_102_PRODUCTION.md)) |
+| **System** | Linux (x86-64; a CPU with AVX2 is best), the NVIDIA driver, CUDA 12.x (CUDA 13 works for RTX 20 and newer, not for the V100 or Pascal), g++, Python 3.10+. Windows 10/11: [docs/WINDOWS.md](docs/WINDOWS.md). Not WSL2. AMD: system ROCm 7 or newer (the reference PCs run 7.x; the DeepSeek route's primary target is a native ROCm 10.2 user-space tree - an isolated TheRock install, chosen per model by `lib_dirs` - with ROCm 10.1 supported and kept as the tested fallback, and other 10.2 installs unverified - [status](docs/hardware-validation/PHASE12_ROCM_102_PRODUCTION.md)) |
 
 The setup checks all of this, prints the exact command for anything missing, and installs nothing system-wide.
 
