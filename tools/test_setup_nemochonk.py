@@ -604,7 +604,7 @@ class NemoChonkEngineChoiceAndProbe(unittest.TestCase):
     def test_an_installed_engine_outside_the_build_folder_survives_the_setup_run(self):
         # the rig's shape: the engine was installed into its 10.2 folder and the config before names it; the
         # setup must keep that exe and still see --mmproj (probed with the runtime's library path)
-        exe = self.engine(self.root / "kestrel-build-102")
+        exe = self.engine(self.root / "engines")
         prev = {"exe": str(exe), "lib_dirs": [str(self.rocm / "lib")], "port": 8080}
         cfg, out = self.write(prev=prev, mmproj=self.root / "mmproj-BF16.gguf")
         self.assertEqual(cfg["exe"], str(exe), out)
@@ -612,9 +612,9 @@ class NemoChonkEngineChoiceAndProbe(unittest.TestCase):
         self.assertIn(str(self.rocm / "lib"), self.probed_libs())  # (the defect: probed without the runtime)
 
     def test_engine_dir_flag_selects_the_engine_and_its_probe(self):
-        exe = self.engine(self.root / "kestrel-build-102")
+        exe = self.engine(self.root / "engines")
         self.meta = {"lib_dirs": [str(self.rocm / "lib")]}
-        cfg, out = self.write(mmproj=self.root / "mmproj-BF16.gguf", engine_dir=str(self.root / "kestrel-build-102"))
+        cfg, out = self.write(mmproj=self.root / "mmproj-BF16.gguf", engine_dir=str(self.root / "engines"))
         self.assertEqual(cfg["exe"], str(exe), out)
         self.assertIn("--mmproj", cfg["args"])
         self.assertIn(str(self.rocm / "lib"), self.probed_libs())
@@ -651,10 +651,10 @@ class NemoChonkEngineChoiceAndProbe(unittest.TestCase):
     def test_the_probe_falls_back_to_the_rocm_check_pc_chose(self):
         # no stamp, no config before: check_pc's ROCm is the runtime Kestrel validated on this PC, and the
         # config gets it so the engine starts on the same libraries the probe used
-        exe = self.engine(self.root / "kestrel-build-102")
+        exe = self.engine(self.root / "engines")
         path = self.root / "maya-nemochonk-maya-l.json"
         a = SimpleNamespace(port=None, host=None, api_key=None, env=None, no_vision=False, rebuild=False,
-                            vram_reserve_mib=None, ram_gb=None, engine_dir=str(self.root / "kestrel-build-102"))
+                            vram_reserve_mib=None, ram_gb=None, engine_dir=str(self.root / "engines"))
         pc = {"backend": "hip", "gpus": [NemoChonkOnAmd.R9700, NemoChonkOnAmd.R8060S],
               "archs": ["gfx1201", "gfx1151"], "rocm": str(self.rocm)}
         with contextlib.redirect_stdout(io.StringIO()), \
@@ -702,10 +702,10 @@ class NemoChonkEngineChoiceAndProbe(unittest.TestCase):
     # --- re-runs, fallbacks, and the stock path ---
 
     def test_a_re_setup_keeps_the_chosen_engine_and_its_runtime(self):
-        exe = self.engine(self.root / "kestrel-build-102")
+        exe = self.engine(self.root / "engines")
         self.meta = {"lib_dirs": [str(self.rocm / "lib")]}
         first, out = self.write(mmproj=self.root / "mmproj-BF16.gguf",
-                                engine_dir=str(self.root / "kestrel-build-102"))
+                                engine_dir=str(self.root / "engines"))
         again, out = self.write(prev=first, mmproj=self.root / "mmproj-BF16.gguf")   # (no flag the second time)
         self.assertEqual(again["exe"], str(exe), out)
         self.assertEqual(again["lib_dirs"], [str(self.rocm / "lib")], out)

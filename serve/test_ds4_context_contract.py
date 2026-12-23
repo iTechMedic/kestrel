@@ -9,7 +9,7 @@ request must leave the held conversation intact: the next continuation still reu
 
 Opt-in, it needs the GPU(s) and a DeepSeek pack:
 
-    MAYA_TEST_DS4=~/kestrel-build-102/maya-ds4 \\
+    MAYA_TEST_DS4=~/kestrel-build/maya-ds4 \\
     MAYA_TEST_DS4_PACK=~/models/DeepSeek-V4.1-Flash-1214-Maya-GGUF/Maya-XS/maya-ds4 \\
     MAYA_TEST_DS4_ARGS="--tp 1 --threads on --reserve-mib 3072 --dspark on" \\
     MAYA_TEST_DS4_CTX=2048 \\
