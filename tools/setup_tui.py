@@ -306,7 +306,8 @@ class SetupApp(App):
         log = Path(info["log"]).name if info.get("log") else ""
         self.query_one("#output").border_subtitle = Text(f"engine log: {log}" if log else "", f"italic {FAINT}")
         self.query_one(Dashboard).follow(info["dashboard"] + "metrics", info.get("key") or "", info.get("log"),
-                                         info.get("gpus") or [], info.get("vram"))
+                                         info.get("gpus") or [], info.get("vram"), info.get("backend"),
+                                         info.get("label"))
         self.show_view(None)
 
     def ev_live(self, line: str) -> None:

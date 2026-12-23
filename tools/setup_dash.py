@@ -17,7 +17,7 @@ from textual.app import ComposeResult
 from textual.containers import Center, Horizontal, VerticalScroll
 from textual.widgets import Static
 
-from setup_bridge import SPIN, LoadWatch
+from setup_bridge import SPIN, LoadGpus, LoadWatch
 from setup_look import (ACCENT, ACCENT2, ACCENT_TEXT, DANGER, FAINT, INFO_TEXT, INK, INK_SOFT, MUTED, OK, QUADRANTS,
                         WARN, Card, bar, clock, gradient, mix, title)
 
@@ -438,10 +438,15 @@ def banners(m: dict, fails: int) -> Text:
     return Text("\n").join(Text.assemble(("! ", f"bold {tone}"), (msg, tone)) for msg, tone in out)
 
 
-def loading(w: LoadWatch, width: int, names=None, mem=None):
+def loading(w: LoadWatch, width: int, names=None, mem=None, label=None):
     """The box while the model loads: the share in big, what the engine does now, the time, and each GPU's part.
-    names: gpu_names() of the latest /metrics - each GPU then shown by name too ("GPU 1 · Radeon 8060S").
-    mem: gpu_mem() of the same - shown only while no share is measured, as the PC's own memory readings."""
+    names: gpu_names() of the latest /metrics, or the loading collector's - each GPU then shown by name too
+    ("GPU 1 · Radeon 8060S").
+    mem: gpu_mem() of the same, or the loading collector's readings (the server answers /metrics only once it
+    is ready, so while a model first loads these are the collector's, read from the cards themselves) - shown
+    as a bar and its GB per card while no share is measured, and beside the measured share where there is one:
+    measured memory, never presented as a share of the load.
+    label: what the model is called ("DeepSeek V4.1 1214 · Maya-XS") - the box says it loads that, not "model"."""
     frac, took = w.fraction(), time.monotonic() - w.t0
     n, parts, names = len(w.gpus), w.parts, names or {}
 
@@ -472,8 +477,8 @@ def loading(w: LoadWatch, width: int, names=None, mem=None):
     side = [Text(f"{fmt(warm, 1)} of {of} GB of experts warm" if total else "Starting the engine",
                  f"bold {INK}"), Text(what[:1].upper() + what[1:], INK_SOFT),
             Text(f"{clock(took)} so far{left}", MUTED), Text("")]
-    if frac is None:                                    # (no engine log: the time only)
-        return Group(*side[:3])
+    # (no engine log: frac is None - the spinner branch below still says the stage, turns the spinner, counts the
+    #  time and shows the cards' own memory; only the measured share above it needs a log to measure)
     # the share in big on the left, the lines beside it in a column of their own: a long one (Hy4-Flash's measuring
     # note) wraps within that column instead of back under the digits
     def head_of(share):
@@ -494,6 +499,19 @@ def loading(w: LoadWatch, width: int, names=None, mem=None):
                 Text.assemble(("✓ ", OK), (f"{fmt(whole, 1)} GB", INK), (" of experts", MUTED)) if done >= whole else \
                 Text.assemble(("experts ", MUTED), (f"{fmt(done, 1)} of {fmt(whole, 1)} GB", INK))
             t.add_row(Text(gpu(k), INK if k in parts else MUTED), bar(done / whole if whole else 0.0, 24), state)
+        return t
+
+    def memory_rows():
+        """One row a card that answers: its bar of memory in use and its GB - the card's own current reading,
+        which says what it holds, not how far the load is (the expert rows and the share above say that)."""
+        t = Table.grid(padding=(0, 2))
+        for k in range(n):
+            got = dict(mem or {}).get(w.gpus[k]) or (dict(mem or {}).get("") if n == 1 else None)
+            used, whole = got or (None, None)
+            if used is None or whole is None:
+                continue
+            t.add_row(Text(gpu(k), INK), bar(used / whole if whole else 0.0, 24),
+                      Text.assemble((gb(used), INK), (f" of {gb(whole, 0)} GB in use", MUTED)))
         return t
     if getattr(w, "hy4", False) and (not parts or getattr(w, "measuring", False)):
         # (Kestrel) maya-hy4 measuring its drafting choices once (each trial a load of its own): the share of the
@@ -518,23 +536,20 @@ def loading(w: LoadWatch, width: int, names=None, mem=None):
         head = Table.grid(padding=(0, 4))
         head.add_column(no_wrap=True)
         head.add_column()
-        mark = Text("\n").join([Text.assemble((spin, f"bold {ACCENT}"), (" Loading model\u2026", f"bold {INK}")),
+        mark = Text("\n").join([Text.assemble((spin, f"bold {ACCENT}"), (f" Loading {label}\u2026" if label else
+                                                                          " Loading model\u2026", f"bold {INK}")),
                                 Text(""), Text("")])
         head.add_row(mark, Group(*side[:3]))
         out = [head]
-        rows = [Text.assemble((gpu(k) + "  ", INK), (gb(used), INK), (f" of {gb(whole, 0)} GB in use", MUTED))
-                for k in range(n)
-                for used, whole in [(dict(mem or {}).get(w.gpus[k]) or
-                                     (dict(mem or {}).get("") if n == 1 else None) or (None, None))]
-                if used is not None]
-        if rows:
-            out += [Text("")] + rows
-        else:
-            # (nothing measured but the time: say once, plainly, that there is no percentage to show - the stage and
-            #  the elapsed time above already say what is happening, so nothing else is needed here)
-            out += [Text(""), Text("Loading progress percentage unavailable.", f"italic {MUTED}")]
+        rows = memory_rows()
+        if rows.rows:
+            out += [Text(""), rows]
+        # (nothing measured but the time: the stage, the spinner and the elapsed time above are the fallback -
+        #  said once already, so nothing is added to explain what this PC does not measure)
         return Group(*out)
-    return Group(head_of(frac), Text(""), bar(frac, width), Text(""), gpu_rows(), Text(""), note)
+    rows = memory_rows()
+    return Group(head_of(frac), Text(""), bar(frac, width), Text(""), gpu_rows(),
+                 *((Text(""), rows) if rows.rows else ()), Text(""), note)
 
 
 class Dashboard(VerticalScroll):
@@ -573,6 +588,7 @@ class Dashboard(VerticalScroll):
 
     def on_mount(self) -> None:
         self.metrics, self.fails, self.drawn, self.load = None, 0, None, LoadWatch(None, [])
+        self.load_gpus, self.load_label = None, None    # (follow(): the loading collector and the model's name)
         self.noted = None                               # the banner's notes as drawn
         self.shapes, self.puts = {}, {}                 # each box's shape as drawn (put), and how often it was drawn
         for box, name in (("load", "Loading the model"), ("speed", "Throughput"), ("tiers", "Where the experts live"),
@@ -581,10 +597,13 @@ class Dashboard(VerticalScroll):
         self.query_one("#dash-banner").display = False
         self.set_interval(1.0, self.draw)
 
-    def follow(self, url: str, key: str = "", log=None, gpus=(), vram=None) -> None:
+    def follow(self, url: str, key: str = "", log=None, gpus=(), vram=None, backend=None, label=None) -> None:
         """GET /metrics once a second from now on, in a thread: the screen never waits for the server.  log, gpus, vram:
-        the engine log, the start's GPUs and their VRAM, for the loading box (LoadWatch)."""
+        the engine log, the start's GPUs and their VRAM, for the loading box (LoadWatch).  backend, label: the
+        config's GPU backend and the model's name: the loading box reads the cards itself while the server does not
+        answer yet (LoadGpus - the server binds its socket only when the engine is ready) and says what it loads."""
         self.load = LoadWatch(log, gpus, vram)
+        self.load_gpus, self.load_label = LoadGpus(gpus, backend), label
 
         def poll():
             req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"} if key else {})
@@ -607,11 +626,20 @@ class Dashboard(VerticalScroll):
         if starting:
             self.load.read()
             self.query_one("#dash-banner").display = False
-            width = min(84, self.size.width - 12)
+            if self.load_gpus is not None:
+                self.load_gpus.start()                  # (idempotent: the thread reads once a second, the screen
+            width = min(84, self.size.width - 12)       #  only copies its last readings - never waits on hardware)
+            names, mem = gpu_names(self.metrics), gpu_mem(self.metrics)
+            for i, (nm, used, total) in (self.load_gpus.readings() if self.load_gpus else {}).items():
+                mem.setdefault(i, (used, total))        # (/metrics wins where it answers: it is the same reading;
+                if nm and str(i) not in names:          #  while it does not, the loading box shows the cards' own)
+                    names[str(i)] = short_name(nm)
             self.query_one("#dash-load", Static).update(
-                loading(self.load, width, gpu_names(self.metrics), gpu_mem(self.metrics)))
+                loading(self.load, width, names, mem, label=self.load_label))
             return
-        m = self.metrics
+        if self.load_gpus is not None and self.load_gpus.running:
+            self.load_gpus.stop()                       # (the dashboard's own numbers took over: the loading
+        m = self.metrics                                #  readings, and the NVML child with them, end here)
         if m is None or (m is self.drawn and self.fails < 3):
             return
         self.drawn = m
@@ -622,6 +650,10 @@ class Dashboard(VerticalScroll):
             self.query_one("#dash-banner", Static).update(Text(f"! the dashboard could not show these numbers ({e})",
                                                                DANGER))
             self.query_one("#dash-banner").display = True
+
+    def on_unmount(self) -> None:
+        if self.load_gpus is not None:                  # (the screen closed mid-load: the reader ends with it)
+            self.load_gpus.stop()
 
     def fill(self, m: dict) -> None:
         half = (self.size.width - 1) // (1 if self.screen.has_class("narrow") else 2) - 4

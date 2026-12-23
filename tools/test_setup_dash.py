@@ -4,6 +4,7 @@ like the server's, the screen's switch from the setup to the dashboard and its l
 from pathlib import Path
 import io
 import os
+import re
 import sys
 import tempfile
 import time
@@ -14,7 +15,7 @@ from unittest.mock import patch
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import maya  # noqa: E402
 import setup as S  # noqa: E402
-from setup_bridge import Bridge  # noqa: E402
+from setup_bridge import Bridge, LoadGpus  # noqa: E402
 try:
     from rich.console import Console
     from rich.text import Text
@@ -54,6 +55,18 @@ def text(renderable, width: int = 120) -> str:
     console = Console(file=io.StringIO(), width=width, record=True, color_system=None)
     console.print(renderable)
     return console.export_text()
+
+
+def ansi(renderable, width: int = 120) -> str:
+    """The same with colours on: a bar's filled and empty runs are "━"s of two styles, which plain text cannot
+    tell apart - with the escapes between them, the runs can be counted (filled, empty)."""
+    buf = io.StringIO()
+    Console(file=buf, width=width, force_terminal=True, color_system="256").print(renderable)
+    return buf.getvalue()
+
+
+def bar_runs(renderable, width: int = 120):
+    return [len(r) for r in re.findall("━+", ansi(renderable, width))]  # (filled, empty, filled, empty, ...)
 
 
 @unittest.skipIf(T is None, "Textual is not installed (./maya.sh --setup installs it)")
@@ -464,7 +477,8 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         self.assertIn("Reading the model's weights", out)
         self.assertIn("so far", out)
         self.assertIn("Loading model\u2026", out)                    # (what it says while nothing is measured)
-        self.assertIn("Loading progress percentage unavailable.", out)
+        self.assertNotIn("percentage unavailable", out)     # (the stage, the spinner and the time are the fallback:
+        #  a line saying a percentage is missing tells the user nothing the box has not said already)
         self.assertNotIn("no share reported", out)          # (the old wording, aimed at the engine's internals)
         self.assertNotIn("reports no loading share", out)
         self.assertNotIn(D.big("0%")[0].rstrip(), out)         # (the defect: a 0% that never moved until ready)
@@ -499,14 +513,16 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         w = self.watch([], seed="maya-nemochonk: session is up (serve, context 32768)\n")
         self.assertIsNone(w.stage)
 
-    def test_a_measured_engine_is_rendered_exactly_as_before(self):
-        # (DeepSeek's lines, GLM's shape: the big share, the GPU rows, the bar - and none of the indeterminate box)
+    def test_a_measured_engine_shows_its_share_beside_the_cards_memory(self):
+        # (DeepSeek's lines, GLM's shape: the big share, the GPU rows, the bar - and now the cards' memory rows
+        #  beside them: the share says how far the load is, the memory rows what each card holds right now)
         w = self.watch(["glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)"], gpus=(0, 1))
         out = text(D.loading(w, 60, {"0": "Radeon AI PRO R9700"}, {0: (29 * 2**30, 32 * 2**30)}))
         self.assertIn(D.big("25%")[0].rstrip(), out)             # (10 of about 40 GB: the share as it was)
         self.assertIn("waiting", out)                            # (the second GPU's row, as always)
         self.assertNotIn("Loading model\u2026", out)
-        self.assertNotIn("in use", out)                          # (no memory rows where a share is measured)
+        self.assertIn("29.0 of 32 GB in use", out)               # (the measured share does not hide the memory)
+        self.assertNotIn("percentage unavailable", out)
 
     def test_the_first_warming_line_switches_the_box_to_the_measured_share(self):
         w = self.watch([])                                       # (spinner)
@@ -521,7 +537,8 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
 
     def test_the_cards_memory_shows_while_no_share_is_measured(self):
         # the rig's shape: R9700 leading (index 0), the 8060S helper (index 1) holding experts in shared memory;
-        # bytes as /metrics sends them; each physical card once, never its shared RAM counted beside it
+        # bytes as /metrics sends them; each physical card once, never its shared RAM counted beside it.
+        # each card now gets a bar of its own: the user watches the memory arrive while the model loads
         mem = {0: (14 * 2**30, 32 * 2**30), 1: (98 * 2**30, 133 * 2**30)}
         names = {"0": "Radeon AI PRO R9700", "1": "Radeon 8060S"}
         out = text(D.loading(self.watch([]), 80, names, mem))
@@ -529,9 +546,21 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         self.assertIn("14.0 of 32 GB in use", out)
         self.assertIn("GPU 1 · Radeon 8060S", out)
         self.assertIn("98.0 of 133 GB in use", out)
+        self.assertIn("━", out)                                  # (a bar of its own per card, the dashboard's own)
         # a different device order: the rows follow the engine's parts, each with its own card's reading
         out = text(D.loading(self.watch([], gpus=(1, 0)), 80, names, mem))
         self.assertLess(out.index("GPU 1 · Radeon 8060S"), out.index("GPU 0 · Radeon AI PRO R9700"))
+
+    def test_a_memory_bar_moves_when_the_card_fills(self):
+        # the acceptance shape: two frames of a loading card, the second's bar visibly longer (the filled run of
+        # the dashboard's "━" bar, counted through its colours - plain text cannot see the difference)
+        w = self.watch([], gpus=(0,))
+        names = {"0": "Radeon AI PRO R9700"}
+        low = D.loading(w, 60, names, {0: (4 * 2**30, 32 * 2**30)})
+        high = D.loading(w, 60, names, {0: (24 * 2**30, 32 * 2**30)})
+        self.assertLess(bar_runs(low)[0], bar_runs(high)[0])
+        self.assertIn("4.0 of 32 GB in use", text(low))
+        self.assertIn("24.0 of 32 GB in use", text(high))
 
     def test_a_single_card_pc_shows_its_reading(self):
         # a one-card server: /metrics sends the flat gpu_* readings with no gpus list (inkling on the rig's
@@ -544,8 +573,27 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         self.assertIn("GPU 0 · Radeon AI PRO R9700", out)
         self.assertIn("25.0 of 32 GB in use", out)
 
-    def test_no_memory_rows_before_the_server_answers(self):
-        self.assertNotIn("in use", text(D.loading(self.watch([]), 80)))
+    def test_no_memory_rows_without_any_reading(self):
+        # neither /metrics nor a readable card: no rows, and no note about a percentage either - the stage, the
+        # spinner and the elapsed time are the whole, honest fallback
+        out = text(D.loading(self.watch([]), 80))
+        self.assertNotIn("in use", out)
+        self.assertNotIn("percentage unavailable", out)
+        self.assertIn("so far", out)
+
+    def test_the_box_names_the_model_it_loads(self):
+        w = self.watch([])
+        out = text(D.loading(w, 60, label="DeepSeek V4.1 1214 · Maya-XS"))
+        self.assertIn("Loading DeepSeek V4.1 1214 · Maya-XS\u2026", out)
+        self.assertNotIn("Loading model", out)
+
+    def test_the_rows_survive_a_narrow_terminal(self):
+        # an 80-column screen: the box's width is 68; the rows keep the card, a bar and its GB without crashing
+        mem = {0: (14 * 2**30, 32 * 2**30), 1: (98 * 2**30, 133 * 2**30)}
+        names = {"0": "Radeon AI PRO R9700", "1": "Radeon 8060S"}
+        out = text(D.loading(self.watch([]), 46, names, mem), width=46)
+        self.assertIn("14.0 of 32", out)                          # (the row wraps but keeps card, bar and reading)
+        self.assertIn("━", out)
 
     def test_the_memory_rows_need_no_explanation(self):
         # the stage, the time and the cards' own readings are what the box shows: with memory on screen the one-line
@@ -573,6 +621,222 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         w.read()                                                 # (decodes with replace: no exception)
         self.assertIsNone(w.stage)
         self.assertIn("so far", text(D.loading(w, 60)))          # (and the box still renders)
+
+
+class FakeCard:
+    """A telemetry card for the loading collector's tests: ok/name/read as serve/telemetry.py gives them."""
+
+    def __init__(self, name="Fake Card", readings=(), fail_after=None, ok=True):
+        self.name_, self.reads, self._ok = name, list(readings), ok
+        self.fail_after = fail_after          # (read() raises once this many readings were given)
+        self.n = 0
+
+    def ok(self):
+        return self._ok
+
+    def name(self):
+        return self.name_
+
+    def read(self):
+        if self.fail_after is not None and self.n >= self.fail_after:
+            raise OSError("the card stopped answering")
+        r = self.reads[min(self.n, len(self.reads) - 1)] if self.reads else {}
+        self.n += 1
+        return r
+
+
+def fake_tel(cards, nvml=None):
+    """A stand-in serve.telemetry: amd_card(i) hands out `cards` by index and records the numbers it was asked for
+    (the index mapping the test is about); gpu_reader is only there when the test allows NVML."""
+    asked = []
+
+    def amd_card(i):
+        asked.append(i)
+        return cards[i]
+    tel = SimpleNamespace(amd_card=amd_card, asked=asked)
+    if nvml is not None:
+        tel.gpu_reader = lambda i: nvml
+        tel._reader = lambda: SimpleNamespace(_stop=lambda: stopped.append(True))
+    return tel
+
+
+stopped = []
+
+
+@unittest.skipIf(T is None, "Textual is not installed (./maya.sh --setup installs it)")
+class TheLoadingCollector(unittest.TestCase):
+    """LoadGpus: the loading box's own readings, from the same collectors /metrics uses but read while the server
+    does not answer yet - the server binds its socket only once the engine is ready, so these readings are the
+    only ones the loading window can have.  Fast intervals; no GPU, no sysfs."""
+
+    def until(self, cond, why, secs=5):
+        t0 = time.time()
+        while not cond():
+            self.assertLess(time.time() - t0, secs, why)
+            time.sleep(0.02)
+
+    def test_readings_arrive_and_move_while_the_model_loads(self):
+        g, b = 2 ** 30, 2 ** 30
+        tel = fake_tel({0: FakeCard("AMD Radeon AI PRO R9700", [{"mem_used": 1 * g, "mem_total": 32 * g},
+                                                                {"mem_used": 12 * g, "mem_total": 32 * g},
+                                                                {"mem_used": 25 * g, "mem_total": 32 * g}]),
+                        1: FakeCard("AMD Radeon 8060S", [{"mem_used": 60 * b, "mem_total": 133 * b},
+                                                          {"mem_used": 93 * b, "mem_total": 133 * b}])})
+        lg = LoadGpus([0, 1], "hip", tel=tel, interval=0.02)
+        lg.start()
+        lg.start()                                              # (the box asks on every draw: one thread only)
+        self.until(lambda: len(lg.readings()) == 2, "the cards' first readings never arrived")
+        first = lg.readings()[0]
+        self.assertEqual(first[0], "AMD Radeon AI PRO R9700")    # (named by the card itself, before any /metrics)
+        self.until(lambda: lg.readings()[0][1] == 25 * g, "the readings stopped moving while the model loaded")
+        self.assertTrue(lg.running)
+        lg.stop()
+        self.assertFalse(lg.running)                             # (the thread ends with the loading window)
+        lg.start()
+        self.assertFalse(lg.running)                             # (a stop is final: the server answers by then)
+
+    def test_the_engine_gpu_numbers_pick_the_right_cards(self):
+        # gpus in the engine's order (the helper first): the collector asks for exactly those numbers, once each,
+        # and keys its readings by them - the box's GPU 1 row gets card 1's memory, never card 0's
+        g = 2 ** 30
+        tel = fake_tel({0: FakeCard("Card 0", [{"mem_used": 5 * g, "mem_total": 32 * g}]),
+                        1: FakeCard("Card 1", [{"mem_used": 70 * g, "mem_total": 133 * g}])})
+        lg = LoadGpus([1, 0], "hip", tel=tel, interval=0.02)
+        lg.start()
+        self.until(lambda: len(lg.readings()) == 2, "no readings")
+        self.assertEqual(sorted(tel.asked), [0, 1])
+        self.assertEqual(lg.readings()[1][1], 70 * g)
+        self.assertEqual(lg.readings()[0][1], 5 * g)
+        lg.stop()
+
+    def test_a_card_that_stops_answering_is_dropped_with_its_last_reading(self):
+        # (a stale reading of a card that went quiet must not sit there looking like progress)
+        g = 2 ** 30
+        tel = fake_tel({0: FakeCard("Card 0", [{"mem_used": 9 * g, "mem_total": 32 * g}]),
+                        1: FakeCard("Card 1", [{"mem_used": 1 * g, "mem_total": 32 * g}], fail_after=0)})
+        lg = LoadGpus([0, 1], "hip", tel=tel, interval=0.01)
+        lg.FAILS = 2                                             # (the bounded failure, quickly in the test)
+        lg.start()
+        self.until(lambda: 1 not in lg.readings() and 0 in lg.readings(),
+                   "the failing card was neither dropped nor its good reader kept")
+        self.assertEqual(lg.readings()[0][1], 9 * g)
+        lg.stop()
+
+    def test_a_card_without_memory_readings_is_no_row(self):
+        tel = fake_tel({0: FakeCard("Card 0", [{"util": 3}, {"util": 9}])})   # (answers, but never about memory)
+        lg = LoadGpus([0], "hip", tel=tel, interval=0.01)
+        lg.FAILS = 2
+        lg.start()
+        self.until(lambda: not lg.running, "a card that says nothing about memory was never let go")
+        self.assertEqual(lg.readings(), {})
+
+    def test_nothing_readable_is_a_fallback_not_a_failure(self):
+        tel = fake_tel({0: FakeCard("Card 0", ok=False)})
+        lg = LoadGpus([0], "hip", tel=tel, interval=0.01)
+        lg.start()
+        self.assertFalse(lg.running)                             # (no thread at all: the box shows stage and time)
+        self.assertEqual(lg.readings(), {})
+        lg.stop()                                                # (stop of a collector that never ran: harmless)
+
+    def test_without_a_backend_the_nvml_child_is_never_asked(self):
+        # (an unknown backend tries the AMD sysfs alone: it needs no subprocess; NVML would start a child process,
+        #  which is asked for only when the config says cuda)
+        g = 2 ** 30
+        tel = fake_tel({0: FakeCard("Card 0", [{"mem_used": 3 * g, "mem_total": 32 * g}])})
+        tel.gpu_reader = lambda i: (_ for _ in ()).throw(AssertionError("NVML asked without a cuda config"))
+        lg = LoadGpus([0], None, tel=tel, interval=0.02)
+        lg.start()
+        self.until(lambda: len(lg.readings()) == 1, "the sysfs card was not read")
+        lg.stop()
+
+    def test_a_cuda_start_reads_through_nvml_and_stop_ends_the_child(self):
+        g = 2 ** 30
+        stopped.clear()
+        tel = fake_tel({}, nvml=FakeCard("NVIDIA GeForce RTX 3090", [{"mem_used": 20 * g, "mem_total": 24 * g}]))
+        lg = LoadGpus([0], "cuda", tel=tel, interval=0.02)
+        lg.start()
+        self.until(lambda: len(lg.readings()) == 1, "NVML never answered")
+        self.assertEqual(lg.readings()[0][0], "NVIDIA GeForce RTX 3090")
+        lg.stop()
+        self.assertTrue(stopped, "the NVML reader child was left running")
+
+
+@unittest.skipIf(T is None, "Textual is not installed (./maya.sh --setup installs it)")
+class LoadingBeforeTheServerAnswers(unittest.IsolatedAsyncioTestCase):
+    """The requirement on the screen: while the model loads, the loading window shows the cards filling - live -
+    although /metrics answers nothing yet (the server binds its socket only when the engine is ready)."""
+
+    async def test_the_cards_fill_the_loading_window_with_no_server_answering(self):
+        g, b = 2 ** 30, 2 ** 30
+        info = {"model": "deepseek-v4.1-flash-1214", "label": "DeepSeek V4.1 1214 · Maya-XS",
+                "dashboard": "http://127.0.0.1:9/", "api": "http://127.0.0.1:9/v1",
+                "log": None, "key": "", "gpus": [0, 1], "backend": "hip"}
+
+        class FakeCollector:
+            def __init__(self):
+                self.n, self.started, self.stopped = 0, 0, 0
+
+            def start(self):
+                self.started += 1
+
+            def readings(self):
+                self.n += 1
+                fill = min(self.n, 24)                           # (the cards visibly filling, frame by frame)
+                return {0: ("AMD Radeon AI PRO R9700", (2 + fill) * g, 32 * g),
+                        1: ("AMD Radeon 8060S", (40 + 2 * fill) * b, 133 * b)}
+
+            @property
+            def running(self):
+                return self.stopped == 0
+
+            def stop(self):
+                self.stopped += 1
+
+        fake = FakeCollector()
+        server = ("import time\n"
+                  "for _ in range(7): print('[maya] still starting - please wait ...', flush=True); time.sleep(1.2)\n"
+                  "print('ready: http://127.0.0.1:9/v1')\ntime.sleep(1.5)")
+
+        def body():
+            return S.UI.serve([sys.executable, "-c", server], dict(os.environ, PYTHONUNBUFFERED="1"), info)
+        bridge = Bridge(None)
+        S.UI = bridge
+        app = T.SetupApp(bridge, body, "1.0", "./maya.sh", None, steps=False)
+        seen = []
+
+        def spy(w, width, names=None, mem=None, label=None):     # (the box as draw() draws it, rendered for the
+            out = _real_loading(w, width, names=names, mem=mem, label=label)   #  asserts - Static keeps no plain)
+            seen.append(text(out, width=100))
+            return out
+        _real_loading = D.loading
+        try:
+            with patch.object(D, "LoadGpus", lambda gpus, backend: fake), patch.object(D, "loading", spy):
+                async with app.run_test(size=(120, 40)) as pilot:
+                    async def until(cond, why):
+                        t0 = time.time()
+                        while not cond():
+                            self.assertLess(time.time() - t0, 20, why)
+                            await pilot.pause(0.05)
+                    await until(lambda: app.serving is not None, "the server never started on the screen")
+                    await until(lambda: app.query_one("#dash-load").display, "the loading box never showed")
+                    await until(lambda: len(seen) >= 4, "the loading box did not draw four frames")
+                    self.assertGreater(fake.started, 0)           # (the collector was asked to read: no /metrics)
+                    self.assertIn("Loading DeepSeek V4.1 1214 · Maya-XS\u2026", seen[-1])
+                    self.assertIn("GPU 0 · Radeon AI PRO R9700", seen[-1])
+                    self.assertIn("GPU 1 · Radeon 8060S", seen[-1])
+                    self.assertIn("GB in use", seen[-1])
+                    self.assertNotIn("percentage unavailable", seen[-1])
+
+                    def gpu0(s):
+                        return next(line for line in s.splitlines() if "GPU 0" in line)
+                    self.assertNotEqual(gpu0(seen[0]), gpu0(seen[-1]))   # (the row moved with the cards, live)
+                    await until(lambda: app.state[T.SERVE] == "ready", "the stand-in server never got ready")
+                    await pilot.pause(1.2)
+                    self.assertFalse(app.query_one("#dash-load").display)
+                    self.assertTrue(fake.stopped)                 # (ready: the loading readings hand over cleanly)
+        finally:
+            S.UI = None
+            bridge.log.close()
 
 
 @unittest.skipIf(T is None, "Textual is not installed (./maya.sh --setup installs it)")

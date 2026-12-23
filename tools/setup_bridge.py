@@ -184,6 +184,113 @@ class LoadWatch:
         return min(1.0, sum(done for done, _ in self.parts.values()) / max(self.total()[0], 1e-9))
 
 
+class LoadGpus:
+    """The GPUs' memory while the model loads, from the same collectors the dashboard's sampler uses
+    (serve/telemetry.py: the AMD cards' amdgpu sysfs files, the NVIDIA cards' NVML reader process, an Intel card
+    read as an AMD one) - but read in the process that draws the screen.  It has to be: the server binds its
+    socket only after the engine is ready (serve/server.py, main: serve() comes after the start), so /metrics
+    answers nothing of the loading - the loading box would sit on its spinner with no reading at all.
+    One background thread reads once a second and the screen only copies the last readings, so drawing never
+    waits on hardware.  `gpus`: the start's, in the order the engine numbers them (its CUDA0 is the first -
+    telemetry maps a HIP number to its card by the KFD topology, never by a DRM card number); `backend`: the
+    config's ("hip", "cuda", "intel") - without one only the AMD sysfs is tried, which needs no subprocess.
+    A reader that fails FAILS times in a row is dropped; stop() ends the thread and the NVML child."""
+
+    FAILS = 5                                    # failures in a row that retire one card's reader
+
+    def __init__(self, gpus, backend=None, tel=None, interval: float = 1.0):
+        self.gpus = [int(g) for g in (gpus or [0])]
+        self.backend = (backend or "").lower() or None
+        self._tel, self.interval = tel, interval
+        self._names: dict = {}                   # index -> the card's own name (read once: it does not change)
+        self._snap: dict = {}                    # index -> (bytes used, bytes in all): the last reading
+        self._readers: dict = {}
+        self._nvml = None                        # the NVML reader process, when one was asked for
+        self._thread, self._stop = None, threading.Event()
+
+    def _open(self) -> None:
+        """One reader per GPU, once (the cards do not change while the model loads)."""
+        tel = self._tel
+        if tel is None:
+            try:
+                from serve import telemetry as tel_mod
+            except ImportError:
+                return
+            self._tel = tel = tel_mod
+        for i in self.gpus:
+            card = None
+            if self.backend in (None, "hip"):
+                card = tel.amd_card(i) if hasattr(tel, "amd_card") else None
+                if card is not None and not card.ok():
+                    card = None
+            if card is None and self.backend == "intel" and hasattr(tel, "intel_card"):
+                card = tel.intel_card(i)
+                card = card if card is not None and card.ok() else None
+            if card is None and self.backend == "cuda":     # (the NVML reader: a child process of its own, asked
+                card = tel.gpu_reader(i)                    #  for once here and ended by stop(), not per reading)
+                self._nvml = tel._reader()
+            if card is not None and card.ok():
+                self._readers[i] = card
+                try:
+                    self._names[i] = card.name()
+                except Exception:  # noqa: BLE001 - an unnamed card still shows its memory
+                    pass
+
+    def start(self) -> None:
+        """Reading now (the loading box asks on every draw; only the first starts the thread).  Nothing readable:
+        no thread at all - the box falls back to the stage, the spinner and the time."""
+        if self._thread is not None or self._stop.is_set():
+            return
+        self._open()
+        if not self._readers:
+            self._stop.set()
+            return
+        self._thread = threading.Thread(target=self._loop, name="load-gpus", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        fails: dict = {}
+        while not self._stop.wait(self.interval):
+            for i, card in list(self._readers.items()):
+                try:
+                    r = card.read() or {}
+                    if r.get("mem_used") is None and r.get("mem_total") is None:
+                        raise OSError("the card gave no memory reading")
+                    self._snap[i] = (r.get("mem_used"), r.get("mem_total"))
+                    fails[i] = 0
+                except Exception:  # noqa: BLE001 - one card's reading must not end the others, or the thread
+                    fails[i] = fails.get(i, 0) + 1
+                    if fails[i] >= self.FAILS:
+                        self._readers.pop(i, None)
+                        self._snap.pop(i, None)         # (its last reading must not sit there as if it were current)
+            if not self._readers:
+                return                                    # (every card gave up: nothing left to read)
+
+    def readings(self) -> dict:
+        """{index: (name or None, bytes used, bytes in all)} - the last reading of each card ({}: nothing read).
+        The values are the cards' own, current: an integrated card's are its shared pool once (its VRAM and GTT
+        summed by the collector, serve/telemetry.py's _Amd), never the same RAM counted beside it."""
+        return {i: (self._names.get(i), u, t) for i, (u, t) in self._snap.items()}
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def stop(self) -> None:
+        """The dashboard's own numbers are on screen (or the screen closed): the loading readings end here -
+        the NVML child with them.  A later reload needs none of this: the server answers /metrics by then."""
+        self._stop.set()
+        t, self._thread = self._thread, None
+        if t is not None and t.is_alive():
+            t.join(self.interval + 0.5)
+        if self._nvml is not None:
+            try:
+                self._nvml._stop()
+            except Exception:  # noqa: BLE001 - a child that will not end dies with the process
+                pass
+            self._nvml = None
+
+
 class Bridge:
     """setup.UI while the screen runs: what the setup's thread prints, asks and runs, queued for the screen in order.
     Each method returns something false when it does not take it - the screen has closed and the caller is not the
