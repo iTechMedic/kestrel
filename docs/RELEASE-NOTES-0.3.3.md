@@ -29,15 +29,22 @@ tested copies until upstream merges them. Credit to the upstream authors for the
   that tag; it ships for the first time in 0.3.3.)
 - **The loading window moves for every engine family.** Engines that report no loading percentage
   (NemoChonk, MiniMax, Inkling, Ling, Qwen4 MoE) used to sit at a static 0 %. They now show the
-  stage the engine's own log confirms, the elapsed time, a spinner and each card's real memory —
-  plainly labelled as unmeasured. DeepSeek's helper-pool lines ("CUDA1 holds N experts…") now name
-  stages too, so its box progresses honestly where its share is not measured. On a single-card PC
-  the memory row was missing entirely; the flat readings now reach the box. Where an engine does
-  report measured progress (DeepSeek's warming path, GLM), the exact percentage renders exactly as
-  before — no engine is given a fabricated number, and not every engine reports one.
-- **Friendlier wording in the loading box:** where nothing measurable exists yet the box says
-  "Loading model…" instead of internal phrases, and the one-line "percentage unavailable" note only
-  appears while the time is all there is.
+  stage the engine's own log confirms, the elapsed time and a spinner. DeepSeek's helper-pool lines
+  ("CUDA1 holds N experts…") now name stages too, so its box progresses honestly where its share is
+  not measured. Where an engine does report measured progress (DeepSeek's warming path, GLM), the
+  exact percentage renders exactly as before — no engine is given a fabricated number, and not
+  every engine reports one.
+- **The loading window watches the cards fill.** While a model loads, every GPU that answers gets
+  its own row: its name, a live bar and "X of Y GB in use". The readings come from the machine
+  itself — the same AMD sysfs, NVML and Intel collectors the dashboard's Monitor uses, read in the
+  setup process — not from the server, which binds its port only once the engine is ready, so the
+  bars move through the whole load. Discrete and integrated cards both show; a card that stops
+  answering is dropped rather than left on screen with a stale reading. On a single-card PC the
+  memory row was missing entirely; it is there now.
+- **Friendlier wording in the loading box:** the box names the model it is loading ("Loading
+  model…" until a name is known) instead of internal phrases, and the one-line "percentage
+  unavailable" note is gone — where there is no percentage, the stage, the spinner and the elapsed
+  time say it.
 
 ## Reliability
 
