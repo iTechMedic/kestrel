@@ -164,6 +164,60 @@ class Documents(unittest.TestCase):
         self.assertEqual(r["format"], "RTF document")
         self.assertEqual(r["text"], "Café au lait\nSecond bold line € euro")
 
+    def test_pdf_predictor_columns_are_bounded(self):
+        # a <1KB PDF naming Columns 3000000000 allocated a 3 GB bytearray per row - twice - and
+        #  the request's OOM killed the serve.  The row is bounded now, and the negative count
+        #  a plain PdfError - whether it came from Columns, Colors or BitsPerComponent.
+        #  Upstream #2110 revision (cb38c339).
+        from serve import pdf_text
+        from serve.pdf_text import PdfError, _png_unpredict
+        for columns, colors, bpc in ((3000000000, 1, 8), (-5, 1, 8), (4, -1, 8), (4, 1, -8)):
+            with self.assertRaises(PdfError):
+                _png_unpredict(b"\x00A", columns, colors, bpc)
+        self.assertEqual(bytes(_png_unpredict(bytes([0, 65, 66, 67]), 3, 1, 8)), b"ABC")
+        with mock.patch.object(pdf_text, "MAX_STREAM", 4):      # a row past the cap is the same error
+            with self.assertRaises(PdfError):
+                _png_unpredict(b"\x00ABCDE", 8, 1, 8)
+
+    def test_pdf_run_length_stream_is_capped(self):
+        # two input bytes become up to 128 output ones: the RunLengthDecode branch had no cap (a
+        #  ~1 MB stream grew past 64 MB).  Past the cap it is a plain PdfError, like Flate's and
+        #  LZW's, and a legit stream decodes unchanged.
+        from serve import pdf_text
+        raw = (bytes([129]) + b"A") * 12                        # 12 * 128 = 1536 bytes
+        pdf = _pdf([b"<< /Type /Catalog /Pages 2 0 R >>",
+                    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                    b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+                    _stream(raw, "/Filter /RunLengthDecode ", flate=False)])
+        with mock.patch.object(pdf_text, "MAX_STREAM", 1024):
+            doc = pdf_text.Document(pdf)
+            with self.assertRaises(pdf_text.PdfError):
+                doc.decode(doc.objects[4])
+        doc = pdf_text.Document(pdf)
+        self.assertEqual(doc.decode(doc.objects[4]), b"A" * 1536)
+
+    def test_pdf_bfrange_overflow_is_a_pdf_error(self):
+        # a bfrange whose base plus its span does not fit the destination's width escaped the
+        #  module's contract as a bare OverflowError and closed the connection with no answer.
+        from serve.pdf_text import PdfError, _cmap
+        src = (b"begincmap\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n"
+               b"1 beginbfrange\n<0000> <FFFF> <FFFF>\nendbfrange\nendcmap")
+        with self.assertRaises(PdfError):
+            _cmap(src)
+        good = (b"begincmap\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n"
+                b"1 beginbfrange\n<41> <41> <0041>\nendbfrange\nendcmap")
+        out, _ = _cmap(good)
+        self.assertEqual(out[bytes([0x41])], "A")
+
+    def test_pdf_a85_malformed_is_a_pdf_error(self):
+        # a malformed ASCII85 stream raised a bare ValueError out of the module's PdfError
+        #  contract; it is a PdfError now, and a legit stream still decodes.
+        from serve.pdf_text import PdfError, _a85
+        for bad in (b"~~~~", b"uv", b"uuuu"):
+            with self.assertRaises(PdfError):
+                _a85(bad)
+        self.assertEqual(_a85(b"87cURDZ~>"), b"Hello")
+
     def test_cut_at_the_limit(self):
         r = ex("report.docx", docx(), limit=20)
         self.assertEqual((len(r["text"]), r["truncated"]), (20, True))
@@ -438,6 +492,9 @@ class HostileInputs(unittest.TestCase):
     def test_rtf_control_word_numbers(self):
         r = ex("memo.rtf", b"{\\rtf1 \\uc-5 A\\u65 B}")      # (a negative \uc stepped the cursor backwards)
         self.assertEqual(r["text"], "AAB")
+        # #2090's exact payload: a negative \uc skip stays put, so the fallback character remains and the loop ends.
+        r = ex("hostile.rtf", b"{\\rtf1\\uc-5\\u65 x}")
+        self.assertEqual((r["format"], r["text"]), ("RTF document", "Ax"))
         self.assertIn("error", ex("memo.rtf", b"{\\rtf1 {\\u" + b"9" * 5000 + b"}}"))   # int() raise on long digits
         self.assertIn("nested more than 10000", ex("memo.rtf", b"{\\rtf1 " + b"{" * 20000 + b"x" * 1)[
             "error"]["message"])

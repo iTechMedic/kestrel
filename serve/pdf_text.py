@@ -225,6 +225,13 @@ class Lexer:
 def _png_unpredict(data: bytes, columns: int, colors: int, bpc: int) -> bytes:
     bpp = max(1, colors * bpc // 8)
     row = (columns * colors * bpc + 7) // 8
+    if columns < 1 or columns > (1 << 24) or colors < 1 or bpc < 1 or row > MAX_STREAM:
+        # (the row is the stream's own claim, taken at face value before: a <1KB PDF naming
+        #  Columns 3000000000 allocated a 3 GB bytearray per row - twice - and the request's
+        #  OOM killed the serve.  A page wider than 16M columns is no page.  Colors or
+        #  BitsPerComponent below 1 made row negative and bytearray(row) raised a bare
+        #  ValueError out of the PdfError contract)
+        raise PdfError("a PNG predictor row out of bounds")
     out, prev, i = bytearray(), bytearray(row), 0
     while i + 1 < len(data):
         ft, cur = data[i], bytearray(data[i + 1:i + 1 + row].ljust(row, b"\0"))
@@ -305,7 +312,10 @@ def _a85(data: bytes) -> bytes:
     end = data.find(b"~>")
     if end >= 0:
         data = data[:end]
-    return base64.a85decode(data)
+    try:
+        return base64.a85decode(data)
+    except ValueError as e:   # (a malformed A85 stream raised a bare ValueError out of the module's
+        raise PdfError(f"a malformed A85 stream ({e})")   #  PdfError contract)
 
 
 def _as_list(v) -> list:
@@ -455,6 +465,9 @@ class Document:
                     else:
                         out += data[i + 1:i + 2] * (257 - n)
                         i += 2
+                    if len(out) > MAX_STREAM:   # (a cap as _inflate/_lzw's: without it a run-length
+                        raise PdfError("a stream that inflates past the cap")  #  stream of 2-byte runs
+                        #  grew 64 MB into gigabytes - one request's OOM killed the serve)
                 data = bytes(out)
             elif keep_image and f in ("DCTDecode", "DCT", "JPXDecode", "CCITTFaxDecode", "CCF", "JBIG2Decode"):
                 return data
@@ -615,7 +628,7 @@ def _cmap(data: bytes, check=None) -> tuple[dict[bytes, str], set[int]]:
     for block in blocks(b"beginbfchar", b"endbfchar"):
         tick()
         for src, dst in re.findall(rb"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]*)>", block):
-            if len(src) < 2 or len(src) % 2 or len(out) >= MAX_CMAP:
+            if not src or len(src) % 2 or len(out) >= MAX_CMAP:
                 raise PdfError("a malformed or oversized ToUnicode CMap")
             try:
                 key = bytes.fromhex(src.decode())
@@ -633,7 +646,7 @@ def _cmap(data: bytes, check=None) -> tuple[dict[bytes, str], set[int]]:
                 lo, hi, dst = lx.token(), lx.token(), lx.value()
             except (EOFError, RecursionError, IndexError, ValueError):
                 break
-            if not isinstance(lo, bytes) or not isinstance(hi, bytes) or len(lo) != len(hi) or len(lo) < 2:
+            if not isinstance(lo, bytes) or not isinstance(hi, bytes) or len(lo) != len(hi) or not lo:
                 continue
             a, b = int.from_bytes(lo, "big"), int.from_bytes(hi, "big")
             if b - a > 65535 or b < a:
