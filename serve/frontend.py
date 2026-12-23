@@ -436,6 +436,40 @@ def _has_media(content) -> bool:
                                              for p in content)
 
 
+def _content_part(part: dict) -> dict:
+    """One content part the reference encoder cannot crash on: a text part's "text" is a string (None -> "",
+    anything else str()), and a tool_result's nested content list is cleaned the same way one level down."""
+    kind = part.get("type")
+    if kind in ("text", "input_text", None) and "text" in part and not isinstance(part.get("text"), str):
+        part = {**part, "text": "" if part.get("text") is None else str(part.get("text"))}
+    if kind == "tool_result" and isinstance(part.get("content"), list):
+        part = {**part, "content": _sanitize_parts(part["content"])}
+    return part
+
+
+def _sanitize_parts(parts) -> list:
+    """A content-part list the reference encoder cannot crash on: non-dict parts are dropped (the encoder's
+    block.get raised AttributeError on them) and every text part goes through _content_part (a join or len of
+    an int/None text raised TypeError)."""
+    return [_content_part(part) for part in parts if isinstance(part, dict)]
+
+
+def _sanitize_content(content):
+    """A message content the reference encoder cannot crash on: None becomes "", a list goes through
+    _sanitize_parts, a string is unchanged and anything else (a number, a bool, an object) becomes its str().
+    check_messages checks the message is a dict but not the shape of its content, and the deepseek branch skips
+    _parts_of's normalization: a ["hi"], null, number or object content reached the encoder's .get/.len as
+    AttributeError/TypeError instead of being taken as a message.  A well-formed message is returned as it came -
+    a string stays a string, a text part keeps its own dict, and an image part keeps its source."""
+    if content is None:
+        return ""
+    if isinstance(content, list):
+        return _sanitize_parts(content)
+    if isinstance(content, str):
+        return content
+    return str(content)
+
+
 def _image_source(part: dict) -> str:
     """An image part's source as one string: a data: URL, an http(s) URL or a local file path.
     OpenAI: {"type": "image_url", "image_url": {"url": ...}} (or "image_url": "..."), Responses-style
@@ -838,6 +872,8 @@ def openai_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = False,
                 message["role"] = "system"
             if _has_media(message.get("content")):
                 message["content"] = _parts_of(message["content"])
+            message["content"] = _sanitize_content(message.get("content"))   # (malformed parts - media or not -
+            #  reached the reference encoder as AttributeError/TypeError: see _sanitize_content)
             for call in message.get("tool_calls") if isinstance(message.get("tool_calls"), list) else []:
                 function = call.get("function") if isinstance(call, dict) else None
                 if not isinstance(function, dict) or "arguments" not in function:
@@ -973,12 +1009,16 @@ def anthropic_to_messages(req: dict, deepseek: bool = False, glm_dsa: bool = Fal
             continue
         if m.get("role") == "user" and _has_media(content) and not any(
                 isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
-            messages.append({"role": "user", "content": _parts_of(content)})
+            messages.append({"role": "user", "content": _sanitize_content(_parts_of(content))})
             continue
         if deepseek and m.get("role") == "user":
             # The reference encoder sorts only tool-result positions by the IDs
             # of the preceding assistant calls, retaining surrounding text.
-            messages.append({"role": "user", "content_blocks": copy.deepcopy(content or [])})
+            blocks = _sanitize_content(copy.deepcopy(content))   # (the encoder's content_blocks need well-formed
+            #  dict parts, and stay a copy of what the client sent: as long as this prompt lives the client's own
+            #  blocks are not touched by anything downstream does to them)
+            messages.append({"role": "user", "content_blocks": blocks if isinstance(blocks, list) else
+                             ([{"type": "text", "text": blocks}] if blocks else [])})
             continue
         text, reasoning, calls = [], [], []
         # (media_parts only for a template that takes a turn's parts as they are, NemoChonk's: every other model keeps

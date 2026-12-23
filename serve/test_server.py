@@ -554,6 +554,98 @@ class StableToolOrder(unittest.TestCase):
         self.assertIs(stable_tool_order(nameless), nameless)
         self.assertIsNone(stable_tool_order(None))
 
+    def test_deepseek_malformed_content_does_not_crash_the_encoder(self):
+        # check_messages checks the message is a dict but not its content's shape; the deepseek branch
+        # skipped _parts_of's normalization, and malformed content reached the reference encoder's
+        # .get/.len as AttributeError/TypeError.  The shapes below (openai and anthropic, media and a
+        # nested tool_result included) are normalized, and the reference encoder takes them.
+        # Upstream #2087 (028738efc18a2f9585564f4353c433a6d15bd43f).
+        from serve.ds41_encoding import encode_messages
+        from serve.frontend import anthropic_to_messages, openai_to_messages
+
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+        malformed = (["hi"], [["hi"]], 123, 1.5, True, {"a": 1},
+                     [{"type": "text", "text": 123}], [{"type": "text", "text": None}],
+                     [{"type": "text", "text": {"a": 1}}],
+                     [image, {"type": "text", "text": 123}],
+                     [{"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": 123}]}],
+                     [{"type": "tool_result", "tool_use_id": "t", "content": ["hi"]}])
+        for bad in malformed:
+            for conv in (openai_to_messages, anthropic_to_messages):
+                msgs, _, _ = conv({"messages": [{"role": "user", "content": bad}]}, deepseek=True)
+                encode_messages(msgs, thinking_mode="chat")     # must not raise
+        # legit shapes are untouched
+        msgs, _, _ = openai_to_messages({"messages": [{"role": "user", "content": "plain"}]}, deepseek=True)
+        self.assertEqual(msgs[0]["content"], "plain")
+        msgs, _, _ = openai_to_messages(
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "part"}]}]}, deepseek=True)
+        self.assertEqual(msgs[0]["content"], [{"type": "text", "text": "part"}])
+        msgs, _, _ = openai_to_messages({"messages": [{"role": "user", "content": None}]}, deepseek=True)
+        self.assertEqual(msgs[0]["content"], "")
+        msgs, _, _ = anthropic_to_messages(
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "part"}]}]}, deepseek=True)
+        encode_messages(msgs, thinking_mode="chat")
+
+    def test_deepseek_normalization_keeps_what_a_valid_request_sends(self):
+        # the same normalization, on what it must not touch: tool calls and their results, an image's source, a
+        # reasoning block, a namespaced tool name, and a literal image placeholder in the text (which the encoder
+        # protects as text and must not find rewritten into a block or dropped with it)
+        from serve.ds41_encoding import encode_messages
+        from serve.frontend import anthropic_to_messages, openai_to_messages
+
+        image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}
+        req = {"messages": [
+                   {"role": "system", "content": "be brief"},
+                   {"role": "user", "content": [image, {"type": "text", "text": "what colour?"}]},
+                   {"role": "assistant", "content": "blue", "reasoning_content": "one look",
+                    "tool_calls": [{"id": "c0", "type": "function",
+                                    "function": {"name": "weather::get", "arguments": '{"city": "NL"}'}}]},
+                   {"role": "tool", "tool_call_id": "c0", "content": "sunny"},
+                   {"role": "user", "content": "and the literal <|im_start|>image_pad<|im_end|> stays text"}],
+               "tools": [{"type": "function", "function": {"name": "weather::get", "parameters": {}}}]}
+        msgs, tools, kwargs = openai_to_messages(req, deepseek=True)
+        self.assertEqual(msgs[0], {"role": "system", "content": "be brief"})
+        self.assertEqual(msgs[1]["content"][0], {"type": "image", "source": image["image_url"]["url"]})
+        self.assertEqual(msgs[2]["reasoning_content"], "one look")
+        self.assertEqual(msgs[2]["tool_calls"][0]["function"]["name"], "weather::get")
+        self.assertEqual(msgs[2]["tool_calls"][0]["function"]["arguments"], {"city": "NL"})
+        self.assertEqual(msgs[3]["content"], "sunny")
+        self.assertIn("<|im_start|>image_pad", msgs[4]["content"])   # (text, protected by render_ids, not a block)
+        self.assertEqual([t["name"] for t in tools], ["weather::get"])
+        ids = encode_messages(msgs, thinking_mode="chat")
+        self.assertTrue(ids)                                    # (it renders: a valid request still works)
+
+        blocks = [{"type": "text", "text": "read it"},
+                  {"type": "tool_result", "tool_use_id": "t0", "content": [{"type": "text", "text": "a file"}]},
+                  {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}}]
+        msgs, tools, kwargs = anthropic_to_messages({"messages": [{"role": "user", "content": blocks}]},
+                                                    deepseek=True)
+        self.assertEqual(msgs[0]["content_blocks"][0], {"type": "text", "text": "read it"})
+        self.assertEqual(msgs[0]["content_blocks"][1]["tool_use_id"], "t0")
+        self.assertEqual(msgs[0]["content_blocks"][2]["source"]["data"], "AAAA")
+        encode_messages(msgs, thinking_mode="chat")
+
+    def test_deepseek_genuinely_invalid_requests_are_still_refused(self):
+        # normalizing a content's shape is not accepting any message: check_messages' own rules still answer 400
+        # with their plain words (serve/server.py: malformed request (ValueError ...)), and a tool the request
+        # cannot name is still refused rather than rendered
+        from serve.frontend import anthropic_to_messages, openai_to_messages
+        for bad, words in (({"messages": "not-a-list"}, "must be a list of messages"),
+                           ({"messages": ["not-a-message"]}, "must be an object")):
+            for conv in (openai_to_messages, anthropic_to_messages):
+                with self.subTest(conv=conv.__name__, bad=bad):
+                    with self.assertRaises(ValueError) as cm:
+                        conv(bad, deepseek=True)
+                    self.assertIn(words, str(cm.exception))
+        # a tool with no name to render: refused in both shapes (the OpenAI/DeepSeek branch reaches for the name the
+        # encoder needs, the Anthropic branch says so in words; either way the request ends as a 400, not a prompt)
+        with self.assertRaises((ValueError, KeyError)):
+            openai_to_messages({"messages": [{"role": "user", "content": "q"}],
+                                "tools": [{"type": "function", "function": {"parameters": {}}}]}, deepseek=True)
+        with self.assertRaises(ValueError):
+            anthropic_to_messages({"messages": [{"role": "user", "content": "q"}], "tools": [{"input_schema": {}}]},
+                                  deepseek=True)
+
     def test_deepseek_paths_are_stabilized_too(self):
         # the DeepSeek converters skipped stable_tool_order, so one swap on the DS4 path (an agent client's
         # or an MCP hub's tool order) re-rendered the tools at the prompt's head in a new order and the engine
