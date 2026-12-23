@@ -7,6 +7,7 @@ price) - against the mock engine, no GPU.
 from __future__ import annotations
 
 import calendar
+import datetime
 import json
 import os
 import sys
@@ -218,7 +219,17 @@ class ValidDataSurvivesTheCleaning(unittest.TestCase):
             back = json.loads(p.read_text(encoding="utf-8"))
             self.assertEqual(back["prices"], doc["prices"])         # (saved again as it was read)
             self.assertEqual(back["models"]["other.json"], doc["models"]["other.json"])
-            self.assertEqual(back["usage"]["days"]["2026-10-27"], {"k\0model\0client": [10, 2, 3, 4]})
+            # (the ledger buckets by the machine's local date, and TUE_PEAK is 2026-10-27 02:30 UTC: west of
+            #  UTC-2:30 that add lands on 2026-10-26, east of it on 2026-10-27 itself - so the expected day is
+            #  built from the stdlib's own reading of the moment, seeded row and web row alike.  A fixed
+            #  "only the seeded row" assert was true on the author's PC alone.)
+            local = datetime.date.fromtimestamp(TUE_PEAK).isoformat()
+            web = {"web\tdeepseek-v4.1-flash\t": [100, 10, 20, 1]}
+            day = {"k\0model\0client": [10, 2, 3, 4]}
+            if local == "2026-10-27":
+                day.update(web)
+            self.assertEqual(back["usage"]["days"]["2026-10-27"], day)
+            self.assertEqual(back["usage"]["days"][local]["web\tdeepseek-v4.1-flash\t"], [100, 10, 20, 1])
             self.assertEqual(back["models"]["m.json"]["bands"]["peak"]["requests"], 1)
 
 
