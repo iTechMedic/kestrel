@@ -141,7 +141,7 @@ CORPUS_EXCLUDED = ("third_party", "ref")                 # never legacy code
 # maya-nemochonk (added to Kestrel from upstream v1.2.35) is a sibling engine upstream derived from maya-qwen4moe:
 # the two share boilerplate by construction, so it is not "legacy code" for R4 and comparing them reports
 # coincidences (q4_vision.h against nc_vision.h, and so on).  Upstream's own answer is a sibling-provenance file
-# pinning each accepted shared pair (its rule 3c); Kestrel 0.3.2 does not carry that machinery, so the sibling's
+# pinning each accepted shared pair (its rule 3c); Kestrel 0.3.3 does not carry that machinery, so the sibling's
 # engine trees stay out of the R4 corpus.  What that costs: the guard no longer watches for other code copying
 # from maya-nemochonk.  Every other engine path is still compared, and the attribution licence (L1) is still
 # enforced over the whole tree.  Adding upstream's rule 3c would restore the check; it is not a release blocker.

@@ -127,7 +127,7 @@ DeepSeek when this model is not up, and an answer that cannot say which engine g
 - **Not offered on NVIDIA, Intel, Apple Silicon, the CPU reference, or WSL2** — see the table above.
 - **The clean-room guard does not watch the other engines for copies from this one.** `maya-nemochonk` is a sibling
   of `maya-qwen4moe`, and upstream's rule for that (a sibling-provenance file pinning each accepted shared pair) is
-  not in Kestrel 0.3.2, so the sibling tree is left out of that comparison. Everything else the guard checks, it
+  not in Kestrel 0.3.3, so the sibling tree is left out of that comparison. Everything else the guard checks, it
   still checks — including the attribution licence over the whole tree.
 
 ## Licensing
