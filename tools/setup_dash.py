@@ -518,8 +518,8 @@ def loading(w: LoadWatch, width: int, names=None, mem=None):
         head = Table.grid(padding=(0, 4))
         head.add_column(no_wrap=True)
         head.add_column()
-        mark = Text("\n").join([Text.assemble((spin, f"bold {ACCENT}"), (" loading", f"bold {INK}")),
-                                Text("no share reported", f"italic {MUTED}"), Text(""), Text("")])
+        mark = Text("\n").join([Text.assemble((spin, f"bold {ACCENT}"), (" Loading model\u2026", f"bold {INK}")),
+                                Text(""), Text("")])
         head.add_row(mark, Group(*side[:3]))
         out = [head]
         rows = [Text.assemble((gpu(k) + "  ", INK), (gb(used), INK), (f" of {gb(whole, 0)} GB in use", MUTED))
@@ -529,8 +529,10 @@ def loading(w: LoadWatch, width: int, names=None, mem=None):
                 if used is not None]
         if rows:
             out += [Text("")] + rows
-        out += [Text(""), Text("This engine reports no loading share: the time and the memory are measured, "
-                               "the share is not.", f"italic {MUTED}")]
+        else:
+            # (nothing measured but the time: say once, plainly, that there is no percentage to show - the stage and
+            #  the elapsed time above already say what is happening, so nothing else is needed here)
+            out += [Text(""), Text("Loading progress percentage unavailable.", f"italic {MUTED}")]
         return Group(*out)
     return Group(head_of(frac), Text(""), bar(frac, width), Text(""), gpu_rows(), Text(""), note)
 

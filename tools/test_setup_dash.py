@@ -463,8 +463,10 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         out = text(D.loading(w, 60))
         self.assertIn("Reading the model's weights", out)
         self.assertIn("so far", out)
-        self.assertIn("no share reported", out)
-        self.assertIn("the time and the memory are measured, the share is not", out)
+        self.assertIn("Loading model\u2026", out)                    # (what it says while nothing is measured)
+        self.assertIn("Loading progress percentage unavailable.", out)
+        self.assertNotIn("no share reported", out)          # (the old wording, aimed at the engine's internals)
+        self.assertNotIn("reports no loading share", out)
         self.assertNotIn(D.big("0%")[0].rstrip(), out)         # (the defect: a 0% that never moved until ready)
         self.assertNotIn("waiting", out)                        # (no GPU rows for an engine that reports no parts)
 
@@ -503,18 +505,19 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
         out = text(D.loading(w, 60, {"0": "Radeon AI PRO R9700"}, {0: (29 * 2**30, 32 * 2**30)}))
         self.assertIn(D.big("25%")[0].rstrip(), out)             # (10 of about 40 GB: the share as it was)
         self.assertIn("waiting", out)                            # (the second GPU's row, as always)
-        self.assertNotIn("no share reported", out)
+        self.assertNotIn("Loading model\u2026", out)
         self.assertNotIn("in use", out)                          # (no memory rows where a share is measured)
 
     def test_the_first_warming_line_switches_the_box_to_the_measured_share(self):
         w = self.watch([])                                       # (spinner)
-        self.assertIn("no share reported", text(D.loading(w, 60)))
+        self.assertIn("Loading model\u2026", text(D.loading(w, 60)))
         with open(w.path, "a", encoding="utf-8") as f:
             f.write("glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)\n")
         w.read()
         out = text(D.loading(w, 60))
         self.assertIn(D.big("25%")[0].rstrip(), out)
-        self.assertNotIn("no share reported", out)
+        self.assertNotIn("Loading model\u2026", out)
+        self.assertNotIn("percentage unavailable", out)          # (once a share is measured, nothing is missing)
 
     def test_the_cards_memory_shows_while_no_share_is_measured(self):
         # the rig's shape: R9700 leading (index 0), the 8060S helper (index 1) holding experts in shared memory;
@@ -543,6 +546,15 @@ class LoadingWithoutAMeasuredShare(unittest.TestCase):
 
     def test_no_memory_rows_before_the_server_answers(self):
         self.assertNotIn("in use", text(D.loading(self.watch([]), 80)))
+
+    def test_the_memory_rows_need_no_explanation(self):
+        # the stage, the time and the cards' own readings are what the box shows: with memory on screen the one-line
+        # "percentage unavailable" note is dropped rather than explaining the engine to the user
+        mem = {0: (14 * 2**30, 32 * 2**30), 1: (98 * 2**30, 133 * 2**30)}
+        out = text(D.loading(self.watch([]), 80, {}, mem))
+        self.assertIn("14.0 of 32 GB in use", out)
+        self.assertIn("Loading model\u2026", out)
+        self.assertNotIn("percentage unavailable", out)
 
     def test_reset_clears_the_stage_the_share_and_the_spinner(self):
         w = self.watch([self.NC_HELPER, "glm fast: CUDA0 warming the expert tiers 50% (10.0 of 20.0 GB, 9 s)"])
