@@ -318,6 +318,12 @@ if(MAYA_NEMOCHONK)
     set_target_properties(nc_test_uma_plan PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
   endif()
 
+  if(EXISTS "${_nc_root}/tests/nemochonk/test_gpu_reclaim.cpp")
+    add_executable(nc_test_gpu_reclaim "${_nc_root}/tests/nemochonk/test_gpu_reclaim.cpp")
+    target_include_directories(nc_test_gpu_reclaim PRIVATE "${_nc_src}/gpu")
+    set_target_properties(nc_test_gpu_reclaim PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  endif()
+
   if(EXISTS "${_nc_root}/tests/nemochonk/test_kv_stream_plan.cpp")
     add_executable(nc_test_kv_stream_plan "${_nc_root}/tests/nemochonk/test_kv_stream_plan.cpp")
     target_include_directories(nc_test_kv_stream_plan PRIVATE "${_nc_src}/gpu")

@@ -14,6 +14,7 @@
 #include "nc_quant.h"
 #include "nc_kv_stream_plan.h"
 #include "nc_uma_plan.h"
+#include "gpu/nc_gpu_reclaim.h"
 #include "nc_threads.h"
 #include "nc_tiers.h"
 #include "gpu/nc_pdl.cuh"
@@ -19267,6 +19268,68 @@ static int env_flag(const char * name) {
     return -1;
 }
 
+// (Kestrel) MAYA_NC_GPU_RECLAIM=1: the GPUReclaim-aware host availability for the UMA *device* plan
+// (see gpu/nc_gpu_reclaim.h for the accounting and its bounds). This glue reads /proc/meminfo, the
+// live per-DRM-card GTT counters and the cgroup v2 limits and feeds the pure, unit-tested
+// nc::nc_gpu_reclaim_account(). Off (unset or =0), non-Linux and non-HIP builds: the effective
+// availability equals the raw MemAvailable read by the caller - exactly the old behavior.
+static nc::nc_gpu_reclaim_result nc_gpu_reclaim_probe(uint64_t raw_avail) {
+    nc::nc_gpu_reclaim_result r;
+    r.raw_avail = raw_avail;
+    r.effective = raw_avail;
+#if defined(MAYA_USE_HIP) && defined(__linux__)
+    if (env_flag("MAYA_NC_GPU_RECLAIM") != 1) { return r; }
+    nc::nc_gpu_reclaim_inputs in;
+    {
+        std::ifstream f("/proc/meminfo");
+        in.meminfo.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    }
+    in.gtt_used = 0;
+    for (int i = 0; i < 64; ++i) {   // (the DRM cards by number; one that is not there reads as nothing)
+        std::ifstream g("/sys/class/drm/card" + std::to_string(i) + "/device/mem_info_gtt_used");
+        unsigned long long v = 0;
+        if ((g >> v) && v > 0) { in.gtt_used = nc::nc_sat_add(in.gtt_used, static_cast<uint64_t>(v)); }
+    }
+    // The tightest cgroup v2 limit on the way to the root (ds4's ram_avail() rule): the limit less
+    // what is charged, the page cache counted as free (the kernel takes it back).
+    in.cgroup_room = std::numeric_limits<uint64_t>::max();
+    {
+        std::string cg;
+        {
+            std::ifstream f("/proc/self/cgroup");   // "0::/user.slice/..."
+            std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            const size_t at = all.find("0::");
+            if (at != std::string::npos) {
+                cg = all.substr(at + 3);
+                cg = cg.substr(0, cg.find('\n'));
+            }
+        }
+        const bool have_cg = !cg.empty();   // "0::/..." found ("/" included); else no v2 path: no limit known
+        if (have_cg) {
+            for (;;) {
+                const std::string dir = "/sys/fs/cgroup" + (cg == "/" ? std::string() : cg);
+                uint64_t lim = 0, cur = 0, file = 0;
+                {
+                    std::ifstream f(dir + "/memory.max");
+                    std::string mx;
+                    if ((f >> mx) && mx.compare(0, 3, "max") != 0) { lim = std::strtoull(mx.c_str(), nullptr, 10); }
+                }
+                { std::ifstream f(dir + "/memory.current"); f >> cur; }
+                { std::ifstream st(dir + "/memory.stat"); std::string k; uint64_t v = 0;
+                  while (st >> k >> v) { if (k == "file") { file = v; } } }
+                in.cgroup_room = std::min(in.cgroup_room, nc::nc_cgroup_room_bytes(lim, cur, file));
+                if (cg.empty() || cg == "/") { break; }
+                const size_t sl = cg.rfind('/');
+                cg = (sl == 0 || sl == std::string::npos) ? "/" : cg.substr(0, sl);
+            }
+        }
+    }
+    return nc::nc_gpu_reclaim_account(true, raw_avail, in);
+#else
+    return r;
+#endif
+}
+
 #if defined(MAYA_USE_HIP) && defined(__linux__)
 static void hip_linux_prefilter_visible_devices(const cuda_backend_options & opt) {
     if (!opt.devices.empty()) { return; }
@@ -20158,7 +20221,29 @@ class cuda_backend final : public backend {
         const int uma_direct_env = env_flag("MAYA_NC_UMA_DIRECT");
         const double uma_headroom_ovr = env_double("MAYA_NC_UMA_HEADROOM_GIB");
         const uint64_t ram_total = host_mem_total_bytes();
-        const uint64_t ram_avail = host_mem_available_bytes();
+        const uint64_t ram_avail_raw = host_mem_available_bytes();
+        // (Kestrel) MAYA_NC_GPU_RECLAIM=1 counts the GPU driver page pool (TTM: /proc/meminfo's
+        // GPUReclaim) toward the UMA *device* plan: the plan's cap gates the whole-file direct
+        // registration and the helper's GTT share, and those are GPU allocations - the kernel's
+        // ttm_pool_alloc() takes pool pages first, so they are free memory today (measured, phase
+        // 16C: a reload reused ~79 GiB of pool pages). Host-side budgets (RAM-tier experts, host
+        // KV, the Linux RAM budget below) keep the raw MemAvailable: for them the pool is only
+        // reclaimable under pressure, not proven reusable, and inflating them is not this fix's
+        // claim. =0 / unset: ram_avail == ram_avail_raw everywhere, the old behavior.
+        const nc::nc_gpu_reclaim_result gpu_reclaim = nc_gpu_reclaim_probe(ram_avail_raw);
+        const uint64_t ram_avail = gpu_reclaim.effective;
+        if (gpu_reclaim.enabled) {
+            std::fprintf(stderr,
+                         "nemochonk: GPUReclaim accounting on: pool %.1f GiB, live GTT %.1f GiB, unaccounted room "
+                         "%.1f GiB, credited %.1f GiB -> effective RAM avail %.1f GiB (raw %.1f GiB)%s\n",
+                         (double) gpu_reclaim.pool / (double) (1ull << 30),
+                         (double) gpu_reclaim.gtt_used / (double) (1ull << 30),
+                         (double) gpu_reclaim.room / (double) (1ull << 30),
+                         (double) gpu_reclaim.credit / (double) (1ull << 30),
+                         (double) gpu_reclaim.effective / (double) (1ull << 30),
+                         (double) gpu_reclaim.raw_avail / (double) (1ull << 30),
+                         gpu_reclaim.applied ? "" : "; nothing credited");
+        }
         for (size_t i = 0; i < devs_list.size(); ++i) {
             devs_[i].runtime = devs_list[i];
             cudaSetDevice(devs_[i].runtime);
@@ -20532,9 +20617,10 @@ class cuda_backend final : public backend {
                 pre_devs[di].effective_budget = devs_[di].budget;
                 pre_devs[di].name             = devs_[di].name;
             }
-            uint64_t host_kv_cap = (ram_avail != ~uint64_t{0} && ram_avail > (4ull << 30))
-                                       ? (ram_avail - (4ull << 30)) / 2u
-                                       : (ram_avail != ~uint64_t{0} ? ram_avail / 2u : (32ull << 30));
+            // (Kestrel) host KV keeps the raw MemAvailable: pool pages are not proven host memory.
+            uint64_t host_kv_cap = (ram_avail_raw != ~uint64_t{0} && ram_avail_raw > (4ull << 30))
+                                       ? (ram_avail_raw - (4ull << 30)) / 2u
+                                       : (ram_avail_raw != ~uint64_t{0} ? ram_avail_raw / 2u : (32ull << 30));
 #if defined(MAYA_USE_SYCL)
 #if !defined(_WIN32)
             if (::maya::sycl_compat::nc::is_wsl_gpupv()) {
@@ -22730,8 +22816,11 @@ class cuda_backend final : public backend {
                 dev_planned[(size_t) helper_di_] +=
                     (uint64_t) mplan.mtp_helper_exp * (mtp_exp_bytes / (uint64_t) n_exp_);
             }
+            // (Kestrel) the RAM-tier budget keeps the raw MemAvailable (see the GPUReclaim note at
+            // the device plan): the pool is reclaimable-under-pressure for host allocations, not
+            // proven reusable, so it is not credited here.
             uint64_t ram_budget =
-                uma_host_ram_budget(ram_total, ram_avail, uma_plans, dev_planned, opt.ram_gb, uma_headroom_ovr);
+                uma_host_ram_budget(ram_total, ram_avail_raw, uma_plans, dev_planned, opt.ram_gb, uma_headroom_ovr);
             if (kv_ram_planned_bytes_ > 0) {
                 ram_budget = ram_budget > kv_ram_planned_bytes_ ? (ram_budget - kv_ram_planned_bytes_) : 0ull;
             }
@@ -22775,8 +22864,8 @@ class cuda_backend final : public backend {
             // When a model still needs SSD Tier-2 (e.g. 31 GiB WSL2), keep the classic 20% reserve so
             // Linux page cache keeps hot Tier-2 experts warm during long decode.
             if (use_vram_stage_ && opt.ram_gb < 0 && exp_ram_pct < 0 && mmap_exp_env != 1 &&
-                ram_avail != ~uint64_t{0} && ram_avail > (5ull << 30)) {
-                const uint64_t linux_budget = ram_avail - (5ull << 30);
+                ram_avail_raw != ~uint64_t{0} && ram_avail_raw > (5ull << 30)) {
+                const uint64_t linux_budget = ram_avail_raw - (5ull << 30);
                 uint64_t vram_total_cap = 0;
                 for (uint64_t vr : vram_exp_rem) { vram_total_cap += vr; }
                 const uint64_t off_vram_need = total_exp_bytes > vram_total_cap ? (total_exp_bytes - vram_total_cap) : 0ull;
@@ -40998,7 +41087,9 @@ int run_cuda_rhelper_serve(const model & m, const cuda_backend_options & opt, co
     size_t free_b0 = 0, tot_b0 = 0;
     NCCK(cudaMemGetInfo(&free_b0, &tot_b0));
     const uint64_t ram_total = host_mem_total_bytes();
-    const uint64_t ram_avail = host_mem_available_bytes();
+    // (Kestrel) the helper's workspace is a GPU allocation on this device: the GPUReclaim-aware
+    // availability applies here too (MAYA_NC_GPU_RECLAIM=1; =0/unset: the raw MemAvailable).
+    const uint64_t ram_avail = nc_gpu_reclaim_probe(host_mem_available_bytes()).effective;
     uma_dev_mem udm;
     udm.integrated   = integrated;
     udm.driver_free  = free_b0;

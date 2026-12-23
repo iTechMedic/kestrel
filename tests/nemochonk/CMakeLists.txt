@@ -15,6 +15,10 @@ if(TARGET nc_test_uma_plan)
   add_test(NAME nc_test_uma_plan COMMAND $<TARGET_FILE:nc_test_uma_plan>)
 endif()
 
+if(TARGET nc_test_gpu_reclaim)
+  add_test(NAME nc_test_gpu_reclaim COMMAND $<TARGET_FILE:nc_test_gpu_reclaim>)
+endif()
+
 if(TARGET nc_test_kv_stream_plan)
   add_test(NAME nc_test_kv_stream_plan COMMAND $<TARGET_FILE:nc_test_kv_stream_plan>)
 endif()
