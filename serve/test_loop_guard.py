@@ -2338,5 +2338,247 @@ class TurnedAwayInAnAnswer(unittest.TestCase):
         self.assertIn("has now run 3 times", LG.tool_note(rep))
 
 
+def asked_blocks(*rounds, tools=("Bash",), user="find it", text=None):
+    """An Anthropic request as a Claude-Code-shaped client sends it to a DeepSeek template: every result is a
+    tool_result block inside a user message's content, there are no role "tool" messages.  A round is
+    (tool name, arguments, result, the client's own error flag); `text` puts a text block beside the result."""
+    from serve.frontend import anthropic_to_messages
+    msgs = [{"role": "user", "content": user}]
+    for i, r in enumerate(rounds):
+        err = r[3] if len(r) > 3 else False
+        msgs.append({"role": "assistant", "content": [{"type": "tool_use", "id": f"t{i}", "name": r[0],
+                                                       "input": r[1]}]})
+        block = {"type": "tool_result", "tool_use_id": f"t{i}", "content": r[2]}
+        if err:
+            block["is_error"] = True
+        turn = [block]
+        if text is not None:
+            turn.append({"type": "text", "text": text})
+        msgs.append({"role": "user", "content": turn})
+    return anthropic_to_messages({"messages": msgs,
+                                  "tools": [{"name": t, "description": "d", "input_schema": {"type": "object"}}
+                                            for t in tools]}, deepseek=True)
+
+
+class AnthropicDeepSeekHistory(unittest.TestCase):
+    """Anthropic clients on a DeepSeek template (Claude Code, DSH, claude-ds): tool results arrive as tool_result
+    blocks inside a user message's content_blocks, not as role "tool" messages.  Upstream #2112 (17f2fa59); the
+    across-turn protection has to read that shape too, or a loop made through it is invisible."""
+
+    def req(self, n=3, result="same output", text=None):
+        return asked_blocks(*(("Bash", {"command": "ls"}, result) for _ in range(n)), text=text)
+
+    def test_tool_repeat_blocked_and_collapse(self):
+        msgs, tools, _ = self.req(3)
+        self.assertEqual(LG.tool_repeat(msgs), LG.ToolRepeat("Bash", 3))
+        self.assertEqual(LG.tool_blocked(msgs), {})
+        msgs5, _, _ = self.req(LG.TOOL_BLOCK)
+        self.assertEqual(len(LG.tool_blocked(msgs5)), 1)
+        self.assertTrue(LG.echoes(msgs))
+        c = LG.collapse(msgs)
+        self.assertEqual((c.rounds, len(c.messages)), (2, 3))     # (the first round stays, the two repeats go)
+
+    def test_conv_chars_counts_content_blocks(self):
+        msgs, _, _ = self.req(3, result="x" * 100_000)
+        self.assertGreater(LG.conv_chars(msgs), LG.COLLAPSE_MAX_CHARS)
+        self.assertTrue(LG._conv_over(msgs, LG.COLLAPSE_MAX_CHARS))
+        self.assertIsNone(LG.collapse(msgs))                       # #702: over the limit, the prompt stays whole
+        self.assertEqual(LG.conv_chars(msgs[:1]), len("find it"))  # (a plain user message reads the same as before)
+
+    def test_text_blocks_go_on_and_results_do_not_reset(self):
+        from serve.frontend import anthropic_to_messages
+        msgs, _, _ = anthropic_to_messages(
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "continue"}]}]}, deepseek=True)
+        self.assertTrue(LG.go_on(msgs[-1]))
+        msgs, _, _ = self.req(2, text="continue")
+        self.assertEqual(len(LG._tool_history(msgs)[0]), 2)        # ("continue" beside results does not reset)
+        msgs, _, _ = self.req(2, text="try something else")
+        self.assertEqual(LG._tool_history(msgs)[0], [])            # (a real user message does)
+
+    def test_results_answer_the_calls_their_ids_name(self):
+        # the results of a parallel round come back in another order: each one belongs to the call its tool_use_id
+        # names, so a name the request does not offer is reported for the call that asked for it and not its neighbour
+        from serve.frontend import anthropic_to_messages
+        msgs, tools, _ = anthropic_to_messages({
+            "messages": [{"role": "user", "content": "go"},
+                         {"role": "assistant", "content": [
+                             {"type": "tool_use", "id": "a", "name": "read", "input": {"path": "x"}},
+                             {"type": "tool_use", "id": "b", "name": "execute_command", "input": {}}]},
+                         {"role": "user", "content": [
+                             {"type": "tool_result", "tool_use_id": "b", "content": "not found"},
+                             {"type": "tool_result", "tool_use_id": "a", "content": "the file"}]}],
+            "tools": [{"name": "read", "description": "d", "input_schema": {"type": "object"}}]}, deepseek=True)
+        available = LG.tool_names(tools)
+        self.assertEqual([c[0] for c in LG._tool_history(msgs)[0]], ["execute_command", "read"])
+        self.assertEqual(LG.unavailable_tools(msgs, available), ["execute_command"])
+
+    def test_an_errored_block_is_the_clients_own_word_on_it(self):
+        # Phase 13F's kinds, read from the block: a tool that exists, answering the same call with an error the
+        # client marked as one, is ERRORED - and a tool whose text merely says "not found" is not
+        msgs, tools, _ = asked_blocks(*(("Bash", {"command": "ls"}, "boom", True) for _ in range(4)))
+        rep = LG.tool_repeat(msgs, LG.tool_names(tools))
+        self.assertEqual(rep.kind, LG.ERRORED)
+        self.assertIn("errored", LG.tool_note(rep))
+        self.assertIn("4 times", LG.tool_note(rep))
+        msgs, tools, _ = asked_blocks(*(("Bash", {"command": "ls"}, "nothing here") for _ in range(4)))
+        self.assertEqual(LG.tool_repeat(msgs, LG.tool_names(tools)).kind, LG.REPEATED)
+
+    def test_a_name_no_tool_covers_is_answered_in_this_shape_too(self):
+        # Phase 13F's unavailable-tool guidance, across the Anthropic/DeepSeek shape: the first refusal already
+        # carries the names the request does offer, and it never says anything ran
+        msgs, tools, _ = asked_blocks(("execute_command", {"command": "ls"}, "Tool not found", True),
+                                      tools=("Bash",))
+        available = LG.tool_names(tools)
+        self.assertEqual(LG.unavailable_tools(msgs, available), ["execute_command"])
+        note = LG.unavailable_note(LG.unavailable_tools(msgs, available), available)
+        self.assertIn("nothing ran when you asked for it", note)
+        self.assertIn("Available tools: Bash", note)
+        for claim in ("has now run", "the same result"):
+            self.assertNotIn(claim, note)
+
+    def test_the_failure_stays_visible_in_the_collapsed_prompt(self):
+        # collapse() with the request's names keeps REJECT_KEEP copies of a turned-away round (Phase 13F) when the
+        # conversation is DeepSeek-shaped: the model's own evidence that the name fails
+        msgs, tools, _ = asked_blocks(*(("execute_command", {"command": "ls"}, "Tool not found", True)
+                                        for _ in range(6)), tools=("Bash",))
+        available = LG.tool_names(tools)
+        plain = LG.collapse([dict(m) for m in msgs])
+        kept = LG.collapse([dict(m) for m in msgs], available)
+        self.assertGreater(plain.rounds, 0)
+        self.assertLess(kept.rounds, plain.rounds)
+        text = "".join(json.dumps(m) for m in kept.messages)
+        self.assertEqual(text.count('"execute_command"'), LG.REJECT_KEEP)
+
+    def test_a_user_turn_between_the_rounds_still_resets(self):
+        # mixed text and results: what the model did before a real instruction is another job, and only what it
+        # does after it is counted as this loop
+        msgs, tools, _ = asked_blocks(*(("Bash", {"command": "ls"}, "same") for _ in range(4)),
+                                      user="first: read the readme")
+        self.assertEqual(LG.tool_repeat(msgs, LG.tool_names(tools)).times, 4)
+        head = msgs[:5] + [{"role": "user", "content": "now try something else"}]
+        self.assertEqual(LG._tool_history(head)[0], [])
+        self.assertIsNone(LG.tool_repeat(head + [msgs[5], msgs[6]], LG.tool_names(tools)))
+
+    def test_the_openai_shape_reads_the_same_conversation(self):
+        # the same 3 rounds, both shapes: the same calls, the same repeat, so no client's wording depends on which
+        # transport its results came in on
+        blocks, _, _ = self.req(3)
+        openai, tools, _ = asked(*(("Bash", {"command": "ls"}, "same output") for _ in range(3)), tools=("Bash",))
+        self.assertEqual([c[:3] for c in LG._tool_history(blocks)[0]],
+                         [c[:3] for c in LG._tool_history(openai)[0]])
+        self.assertEqual(LG.tool_repeat(blocks, LG.tool_names(tools)),
+                         LG.tool_repeat(openai, LG.tool_names(tools)))
+
+
+class MalformedHistory(unittest.TestCase):
+    """Malformed request shapes reach the guard: it must not raise out of a request preparation (upstream #2112)."""
+
+    def test_non_string_reasoning_does_not_crash_collapse(self):
+        p = "This is a repeated paragraph of the model text."
+        msgs = [{"role": "user", "content": "hi"}] + [{"role": "assistant", "content": p}] * 3 + \
+            [{"role": "assistant", "content": "", "reasoning_content": ["x"]}]
+        self.assertTrue(LG.echoes(msgs))
+        self.assertIsNotNone(LG.collapse(msgs))
+
+    def test_malformed_tool_calls_do_not_crash(self):
+        from serve.frontend import openai_to_messages
+        for tc in ([{"function": "x"}], [{"function": 5}], [5], ["x"], "nope", [{"function": {"name": "a"}}]):
+            with self.subTest(tc=tc):
+                msgs = [{"role": "user", "content": "hi"},
+                        {"role": "assistant", "content": "", "tool_calls": tc},
+                        {"role": "user", "content": "go"}]
+                self.assertEqual(LG._tool_history(msgs)[0], [])
+                self.assertIsNone(LG.tool_repeat(msgs))
+                self.assertEqual(LG.tool_blocked(msgs), {})
+                self.assertEqual(LG.unavailable_tools(msgs, PI), [])
+                self.assertGreaterEqual(LG.conv_chars(msgs), len("hi") + len("go"))   # (counted, not crashed)
+                for deepseek in (False, True):
+                    req = {"messages": [{"role": "user", "content": "hi"},
+                                        {"role": "assistant", "content": "", "tool_calls": tc}]}
+                    openai_to_messages(req, deepseek=deepseek)     # (no exception)
+
+    def test_malformed_content_blocks_do_not_crash(self):
+        # a client's content_blocks are whatever it sent: a block that is not a dict, a tool_result whose content is
+        # an object, a content_blocks value that is not a list at all
+        head = [{"role": "user", "content": "hi"},
+                {"role": "assistant", "content": "", "tool_calls": [{"id": "a", "function": {"name": "read",
+                                                                                              "arguments": "{}"}}]},
+                {"role": "user", "content_blocks": ["not-a-block",
+                                                     {"type": "tool_result", "tool_use_id": "a",
+                                                      "content": {"oops": True}},
+                                                     {"type": "text", "text": 5}]}]
+        msgs = head + [{"role": "user", "content_blocks": "not-a-list"}]
+        for fn in (lambda: LG._tool_history(msgs), lambda: LG._round_keys(msgs, 1), lambda: LG.echoes(msgs),
+                   lambda: LG.collapse(msgs), lambda: LG.tool_repeat(msgs), lambda: LG.tool_blocked(msgs),
+                   lambda: LG.unavailable_tools(msgs, PI), lambda: LG.conv_chars(msgs), lambda: LG.answers_user(msgs),
+                   lambda: LG._tool_history(head), lambda: LG.tool_repeat(head, PI)):
+            fn()                                                  # (no exception)
+        self.assertEqual([c[0] for c in LG._tool_history(head)[0]], ["read"])    # (the one result it can pair)
+        self.assertTrue(LG._tool_history(head)[0][0][2].startswith("{"))          # (its odd content, taken as it came)
+
+
+class BlockSampling(unittest.TestCase):
+    def test_escalation_adds_one_step_per_blocked_call(self):
+        # upstream #2112: the caller hands back what this returned, so the step is one BLOCK_HEAT, not one per try
+        smp = {"temperature": 1.0}
+        got = []
+        for tries in (2, 3, 4, 5):
+            smp = LG.block_sampling(smp, tries)
+            got.append(smp["temperature"])
+        for value, want in zip(got, (1.15, 1.30, 1.45, LG.BLOCK_HEAT_MAX)):
+            self.assertAlmostEqual(value, want, places=6)
+        smp = {"temperature": 0.7}
+        smp = LG.block_sampling(LG.block_sampling(smp, 2), 3)
+        self.assertAlmostEqual(smp["temperature"], 1.30, places=6)
+        self.assertEqual(LG.block_sampling({"top_k": 5}, 1), {"top_k": 5})
+
+
+class GistMemoIsBounded(unittest.TestCase):
+    """_gist's memo is bounded by characters, not by an entry count: a tool result can be megabytes, and 8192 of
+    them kept whole is not a bound (upstream #2112)."""
+
+    def test_the_memo_holds_its_own_cost_model(self):
+        self.assertIsInstance(LG._GIST, LG._Memo)
+        self.assertEqual(LG._GIST.cap, LG.MEMO_CHARS)
+        self.assertEqual(LG._GIST.cost("x" * 100, "y" * 40), 236)     # key + result + 96
+
+    def test_a_huge_result_is_not_kept_but_is_still_corrected(self):
+        huge = "value " + "z" * (LG.MEMO_CHARS // 4)
+        self.assertEqual(LG._gist(huge), LG._gist_plain(huge))
+        self.assertLessEqual(LG._GIST.size, LG.MEMO_CHARS // 2)
+
+
+class GuidanceInPromptDeepSeekShape(unittest.TestCase):
+    """Service.prepare with a DeepSeek-shaped Anthropic history: the guidance goes into the prompt the engine
+    renders, the client's own messages stay as it sent them, and the count is the unavailable one."""
+
+    def service(self):
+        return Server().service(ScriptEngine(Tok(), "x"))
+
+    def test_the_prompt_gets_the_guidance_and_the_count(self):
+        svc = self.service()
+        seen, render = [], svc.render_ids
+        svc.render_ids = lambda messages, *a, **k: seen.append(messages) or render(messages, *a, **k)
+        msgs, tools, kw = asked_blocks(("execute_command", {"command": "ls"}, "Tool not found", True),
+                                       tools=("read", "bash", "edit", "write"))
+        svc.prepare(msgs, tools, dict(kw), 100)
+        self.assertEqual(seen[-1][-1]["role"], "user")
+        self.assertIn("`execute_command` is not one of the tools this request offers", seen[-1][-1]["content"])
+        self.assertIn("read, bash, edit, write", seen[-1][-1]["content"])
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_unavailable"], 1)
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_repeats"], 0)
+
+    def test_a_repeated_call_gets_its_note_in_this_shape_too(self):
+        svc = self.service()
+        seen, render = [], svc.render_ids
+        svc.render_ids = lambda messages, *a, **k: seen.append(messages) or render(messages, *a, **k)
+        msgs, tools, kw = asked_blocks(*(("Bash", {"command": "ls"}, "same") for _ in range(3)), tools=("Bash",))
+        svc.prepare(msgs, tools, dict(kw), 100)
+        self.assertIn("has now run 3 times", seen[-1][-1]["content"])
+        self.assertEqual(svc.metrics()["loop_guard"]["tool_repeats"], 1)
+        self.assertEqual(msgs[-1]["role"], "user")        # (the client's own turn: results, nothing appended to it)
+        self.assertEqual(len(msgs[-1]["content_blocks"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
