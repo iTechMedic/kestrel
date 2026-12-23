@@ -132,6 +132,96 @@ class Counting(unittest.TestCase):
         self.assertFalse(a.price_list()[0]["custom"])
 
 
+class MalformedFile(unittest.TestCase):
+    """A hand-edited or partially written token-savings.json: no AttributeError/KeyError/TypeError at startup or on
+    the summary, usage, report and add paths."""
+
+    CASES = (
+        {"models": {"m.json": 5}},
+        {"models": {"m.json": {"bands": 7}}},
+        {"models": {"m.json": {"bands": {"base": {"input": "x", "output": -3}, "peak": []}}}},
+        {"models": {"m.json": {"since": "yesterday", "model": ["not", "a", "name"]}}},
+        {"prices": {"m": 5, "other": {"input": 1}, "ok": {"input": 1, "cached": 0, "output": 2}}},
+        {"usage": {"since": "x", "days": {"2026-10-27": {"k\tmodel\\tclient": ["1", 2, 3, 4]}}}},
+        {"since": "x", "models": {}, "prices": [], "usage": None},
+    )
+
+    def test_malformed_ledger_still_works(self):
+        for i, bad in enumerate(self.CASES):
+            with self.subTest(i=i):
+                with tempfile.TemporaryDirectory() as d:
+                    p = Path(d) / SV.FILE
+                    p.write_text(json.dumps(bad), encoding="utf-8")
+                    led = SV.Ledger(p, "m.json", "deepseek-v4.1-flash")
+                    led.add(100, 10, 20, now=TUE_OFF, who="web")
+                    self.assertEqual(len(led.summary()) > 0, True)
+                    self.assertIn("models", led.report())
+                    self.assertIn("totals", led.usage("today", now=TUE_OFF))
+                    led.set_price("m", {"input": 1, "cached": 0, "output": 2})
+                    self.assertTrue(led.price_list())
+                    led.reset()
+                    self.assertEqual(SV.Ledger(p, "m.json", "deepseek-v4.1-flash").summary()["start_usd"], 0.0)
+
+
+class ValidDataSurvivesTheCleaning(unittest.TestCase):
+    """Kestrel, on what upstream #2114 fixes: the cleaning pass replaces what it cannot read, so what has to be
+    proven is that it leaves what it can - another model's counts, its model and quant names, the day rows, the
+    page's own prices, the running start time - exactly as the file had them."""
+
+    def write(self, d: Path, doc: dict) -> Path:
+        p = d / SV.FILE
+        p.write_text(json.dumps(doc), encoding="utf-8")
+        return p
+
+    def doc(self) -> dict:
+        return {"since": TUE_OFF,
+                "models": {"other.json": {"since": TUE_OFF, "model": "glm-5.3-flash", "quant": "Maya-XS",
+                                          "bands": {"base": {"input": 1200, "cached": 340, "output": 90,
+                                                             "requests": 7},
+                                                     "peak": {"input": 5, "cached": 0, "output": 1,
+                                                              "requests": 1}}},
+                           "broken.json": "not-an-entry",
+                           "half.json": {"since": "yesterday", "bands": {"base": {"input": "many",
+                                                                                  "output": -3}}}},
+                "prices": {"glm-5.3-flash": {"input": 1.5, "cached": 0.1, "output": 3.0}, "junk": "not-a-price"},
+                "usage": {"since": TUE_OFF, "days": {"2026-10-27": {"k\0model\0client": [10, 2, 3, 4]},
+                                                     "not-a-day": {"k": [1, 1, 1, 1]},
+                                                     "2026-10-28": {"k": [1, 2]}}}}
+
+    def test_a_broken_entry_does_not_take_the_good_ones_with_it(self):
+        doc = self.doc()
+        with tempfile.TemporaryDirectory() as d:
+            led = SV.Ledger(self.write(Path(d), doc), "m.json", "deepseek-v4.1-flash")
+            models = led.doc["models"]
+            self.assertEqual(models["other.json"], doc["models"]["other.json"])   # (whole, untouched)
+            self.assertNotIn("broken.json", models)                # (unreadable: dropped, not crashed on)
+            self.assertEqual(models["half.json"]["bands"]["base"]["input"], 0)   # (its bad fields: zeroed)
+            self.assertNotIn("junk", led.doc["prices"])
+            self.assertEqual(led.price("glm-5.3-flash")["input"], 1.5)      # (the page's own price: kept)
+            self.assertEqual(led.doc["usage"]["days"]["2026-10-27"], {"k\0model\0client": [10, 2, 3, 4]})
+            self.assertEqual(led.doc["usage"]["days"]["2026-10-28"], {})   # (its one bad row: dropped)
+            self.assertNotIn("not-a-day", led.doc["usage"]["days"])        # (a day named wrong: dropped)
+            self.assertEqual(led.doc["since"], TUE_OFF)            # (a real start time: not replaced)
+
+    def test_a_healthy_file_is_written_back_as_it_was_read(self):
+        doc = self.doc()
+        del doc["models"]["broken.json"], doc["models"]["half.json"], doc["prices"]["junk"]
+        del doc["usage"]["days"]["not-a-day"], doc["usage"]["days"]["2026-10-28"]
+        with tempfile.TemporaryDirectory() as d:
+            p = self.write(Path(d), doc)
+            led = SV.Ledger(p, "m.json", "deepseek-v4.1-flash")
+            self.assertEqual(led.doc["models"]["other.json"], doc["models"]["other.json"])
+            self.assertEqual(led.doc["prices"], doc["prices"])
+            self.assertEqual(led.doc["since"], TUE_OFF)
+            led.add(100, 10, 20, now=TUE_PEAK, who="web")
+            led._save()
+            back = json.loads(p.read_text(encoding="utf-8"))
+            self.assertEqual(back["prices"], doc["prices"])         # (saved again as it was read)
+            self.assertEqual(back["models"]["other.json"], doc["models"]["other.json"])
+            self.assertEqual(back["usage"]["days"]["2026-10-27"], {"k\0model\0client": [10, 2, 3, 4]})
+            self.assertEqual(back["models"]["m.json"]["bands"]["peak"]["requests"], 1)
+
+
 class LedgerPath(unittest.TestCase):
     def test_default_is_beside_the_config(self):
         self.assertEqual(SV.ledger_path(Path("/a/b/run.json"), {}), Path("/a/b") / SV.FILE)
