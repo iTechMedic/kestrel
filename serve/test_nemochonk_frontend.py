@@ -512,5 +512,67 @@ class TestNemoChonkFrontend(unittest.TestCase):
                              ["MTP", "Lookup"])
 
 
+class PerRequestReasoningControls(unittest.TestCase):
+    """Upstream issue #2109 (open, no fix upstream as of 51748ca0): a Mistral 5 Nano request that names a
+    thinking budget in its body gets no per-request budget, and the reporter read that as a broken feature.
+    What Kestrel's NemoChonk path honours per request is the *level* - `reasoning_effort`, and Anthropic's
+    `thinking` (whose budget_tokens is read as a level, the way GLM's and Hy4's are) - and `max_tokens`, which
+    caps the whole answer and, when it is small, reserves room in it so the thinking closes and an answer still
+    comes (the tests above).  The token budget itself is the run config's `thinking_budget`, live from Settings >
+    Chat defaults, and a request cannot set it: no field of that name is read anywhere, so a client that sends
+    one gets the server's budget and no error.  These pin that, so that the day NemoChonk gets a per-request
+    budget it is a decision with a test behind it, not a field that started working by accident."""
+
+    def setUp(self):
+        self.tpl = ChatTemplate(TPL_PATH)
+        self.tok = NemoTok()
+        self.sp = self.tok.special_tokens
+        self.long_think = [self.sp["[THINK]"]] + self.tok.encode(" ".join(f"tok{i}" for i in range(60)))
+        self.answer = self.tok.encode("ok")
+
+    def service(self, budget=32768):
+        eng = BudgetMockEng(self.long_think, self.answer, think_end_id=self.sp["[/THINK]"], eos_id=self.sp["</s>"])
+        svc = Service(eng, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        svc.think_budget = budget
+        return svc, eng
+
+    def test_a_named_budget_reaches_neither_the_template_nor_the_engine(self):
+        for field in ("thinking_budget", "reasoning_budget"):
+            with self.subTest(field=field):
+                plain = {"messages": [{"role": "user", "content": "hi"}]}
+                m, t, kw = openai_to_messages({**plain, field: 256}, nemochonk=True)
+                self.assertNotIn(field, kw)                    # (not passed to the template, not as an effort either)
+                self.assertEqual(kw, openai_to_messages(plain, nemochonk=True)[2])
+                svc, eng = self.service()
+                ids, thinking, mnew = svc.prepare(m, t, kw, 8192)
+                list(svc.run(ids, thinking, t, mnew, {"max_tokens": 8192, field: 256}, cancel=threading.Event()))
+                self.assertEqual(svc.think_budget, 32768)      # (the server-wide budget: untouched)
+                smp = eng.calls[0][2]
+                self.assertNotIn("_think_budget", smp)         # (what sampling_keys turns into GEN's think_budget=)
+                self.assertGreater(smp["_think_nc"]["hard"], 256)   # (its close: max_new minus the answer's reserve)
+                # the same request without the field, run against its own service: the engine is told the same thing
+                svc2, eng2 = self.service()
+                m2, t2, kw2 = openai_to_messages(plain, nemochonk=True)
+                i2, th2, mn2 = svc2.prepare(m2, t2, kw2, 8192)
+                list(svc2.run(i2, th2, t2, mn2, {"max_tokens": 8192}, cancel=threading.Event()))
+                self.assertEqual({k: v for k, v in smp.items() if k.startswith("_think")},
+                                 {k: v for k, v in eng2.calls[0][2].items() if k.startswith("_think")})
+
+    def test_the_level_a_request_names_is_honoured_both_ways(self):
+        _, _, kw = openai_to_messages({"messages": [{"role": "user", "content": "hi"}],
+                                       "reasoning_effort": "max"}, nemochonk=True)
+        self.assertEqual(kw["reasoning_effort"], "max")
+        _, _, kw = anthropic_to_messages({"messages": [{"role": "user", "content": "hi"}],
+                                          "thinking": {"type": "enabled", "budget_tokens": 256}})
+        self.assertEqual(kw["reasoning_effort"], "low")        # (a token count read as a level, not as a budget)
+        _, _, kw = anthropic_to_messages({"messages": [{"role": "user", "content": "hi"}],
+                                          "thinking": {"type": "enabled", "budget_tokens": 20000}})
+        self.assertEqual(kw["reasoning_effort"], "max")
+        _, _, kw = anthropic_to_messages({"messages": [{"role": "user", "content": "hi"}],
+                                          "thinking": {"type": "disabled"}})
+        self.assertIs(kw["enable_thinking"], False)
+        self.assertNotIn("budget_tokens", kw)
+
+
 if __name__ == "__main__":
     unittest.main()
