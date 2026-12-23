@@ -451,6 +451,7 @@ class Loading(unittest.TestCase):
         self.assertIn("Reading the model's weights", text(D.loading(w, 80)))
 
 
+@unittest.skipIf(T is None, "Textual is not installed (./maya.sh --setup installs it)")
 class LoadingWithoutAMeasuredShare(unittest.TestCase):
     """The engines whose log says no GLM-shaped per-GPU warm-up (NemoChonk, MiniMax, Inkling, Ling, Qwen4 MoE -
     and every engine before its first GPU line): the existing loading box keeps its layout and branding but
