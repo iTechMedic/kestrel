@@ -430,5 +430,64 @@ class NoServers(unittest.TestCase):
             httpd.server_close()
 
 
+import http.server
+from serve.mcp import HttpTransport, McpCancelled, McpError, McpHub, hub_from_config  # noqa: E402
+class HttpClientFaults(unittest.TestCase):
+    """A server whose HTTP answer goes wrong below urllib (http.client's HTTPExceptions are not OSError): the call
+    must end as a McpError.  Before, the fault escaped _post's except lists, the slot got neither msg nor error and
+    _wait's `"error" in msg` raised TypeError on the None."""
+
+    @staticmethod
+    def _serve(handler):
+        httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        return httpd, f"http://127.0.0.1:{httpd.server_address[1]}/mcp"
+
+    def test_incomplete_read_is_an_mcp_error(self):
+        # Content-Length overstates the body (the server goes away mid-answer) -> http.client.IncompleteRead
+        class Lie(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "200")
+                self.end_headers()
+                self.wfile.write(b'{"jsonrpc":"2.0","id":1,')
+                self.close_connection = True
+
+        httpd, url = self._serve(Lie)
+        try:
+            with self.assertRaises(McpError) as cm:
+                HttpTransport("lie", {"url": url}).request("tools/list", {}, 2)
+            self.assertIn("could not reach", str(cm.exception))
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_bad_status_line_is_an_mcp_error(self):
+        # an answer that is no HTTP status line -> http.client.BadStatusLine, on a request and a notification alike
+        class Garbage(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.wfile.write(b"NOT HTTP AT ALL\r\n\r\n")
+                self.close_connection = True
+
+        httpd, url = self._serve(Garbage)
+        try:
+            t = HttpTransport("garbage", {"url": url})
+            with self.assertRaises(McpError):
+                t.request("tools/list", {}, 2)
+            with self.assertRaises(McpError):
+                t.notify("notifications/initialized")
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
 if __name__ == "__main__":
     unittest.main()
