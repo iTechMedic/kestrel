@@ -20,8 +20,8 @@ Statuses: `done` (maya-qwen4moe has it: its flag, key or setting is in `src/qwen
 - ds4: 55 flags here, 54 in the plan.
 - hy4: 50 flags here, 48 in the plan.
 - distinct flags: 267 here, 264 in the plan.
-- docs/SETTINGS.md: 799 rows of its setting tables name a setting (ds4 253, hy4 125, ik2 80, ling 1, maya 243, mm3 45, shared 52); 1 more names none and is not an item (`Models page: Refusal ablation`). 692 of the rows name an environment variable, 94 a flag (both: 3), 16 only a config, request or GEN key. The plan says about 600 engine-setting rows: that is the rows naming a variable (692).
-- Branches on a family, an engine_kind or an engine's program name: maya.py 150, serve/server.py 20, serve/models.py 60.
+- docs/SETTINGS.md: 800 rows of its setting tables name a setting (ds4 253, hy4 125, ik2 80, ling 1, maya 243, mm3 45, shared 53); 1 more names none and is not an item (`Models page: Refusal ablation`). 693 of the rows name an environment variable, 94 a flag (both: 3), 16 only a config, request or GEN key. The plan says about 600 engine-setting rows: that is the rows naming a variable (693).
+- Branches on a family, an engine_kind or an engine's program name: maya.py 157, serve/server.py 20, serve/models.py 60.
 
 Rows: 115 (done 32, partial 23, planned 35, open 2, n/a 23).
 
@@ -509,7 +509,7 @@ maya.py's bench and report per family: the exe, the chat, the model's name, the 
 
 maya.py's check_pc per family (what the PC must have) - check_pc's qwen4moe branches: V100 and up for NVIDIA, the text-only HIP rule, the Arc gates and the Intel refusal said out loud
 
-- Branches: 15 in `maya.py:check_pc`
+- Branches: 16 in `maya.py:check_pc`
 
 ### launcher-other-families
 
@@ -521,13 +521,13 @@ maya.py's helpers for one other family's setup (hy4, ik2, ling, Qwen3.8, MiniMax
 
 maya.py's server command per family: the model flag, the missing-file check, the drafter named, the start's loading lines - server_command reads the model with --model for the family, checks every file it runs from (Q4S.model_files) and exe_for_target returns maya-qwen4moe
 
-- Branches: 13 in `maya.py:exe_for_target`, `maya.py:server_command`
+- Branches: 14 in `maya.py:exe_for_target`, `maya.py:server_command`
 
 ### launcher-setup
 
 maya.py's setup per family: the family chosen, its title, set_up_<family>, the Intel gates in the setup, the model option - the qwen4moe family: choose_family (--model qwen4, --qwen4moe-quant, a folder or GGUF through tools/qwen4moe_detect.py), its title, set_up_qwen4moe's steps, the Intel gates and the model option
 
-- Branches: 33 in `maya.py:_set_up`, `maya.py:choose_model`, `maya.py:main`, `maya.py:model_option`, `maya.py:set_up_ds4`, `maya.py:set_up_ik2`, `maya.py:set_up_ling`, `maya.py:set_up_qwen4moe`, `maya.py:set_up_qwen`, `maya.py:setup_title`
+- Branches: 38 in `maya.py:_set_up`, `maya.py:choose_model`, `maya.py:main`, `maya.py:model_option`, `maya.py:set_up_ds4`, `maya.py:set_up_ik2`, `maya.py:set_up_ling`, `maya.py:set_up_nemochonk`, `maya.py:set_up_qwen4moe`, `maya.py:set_up_qwen`, `maya.py:setup_title`
 
 ### layer-split
 
@@ -799,7 +799,7 @@ The model APIs (OpenAI, Anthropic, Responses, Maya) with streaming, tool calls, 
 
 The server's timing of an engine: a stalled engine, QUIT's wait, WRAP's, fair slices between conversations (PAUSE) - server side: maya-qwen4moe answers STOP, PAUSE, WRAP and QUIT at the next step (PROTOCOL.md 5.3)
 
-- docs/SETTINGS.md: 4 rows: `MAYA_ENGINE_QUIT_S`, `MAYA_ENGINE_STALL_S`, `MAYA_ENGINE_WRAP_S`, `MAYA_FAIR_SLICE_S`
+- docs/SETTINGS.md: 5 rows: `MAYA_ENGINE_QUIT_S`, `MAYA_ENGINE_STALL_S`, `MAYA_ENGINE_WRAP_S`, `MAYA_FAIR_SLICE_S`, `MAYA_START_TIMEOUT_S`
 
 ### server-family
 
@@ -1647,6 +1647,7 @@ Each row of a setting table, by section: the names in its first cell, whose sett
 | `MAYA_ENGINE_QUIT_S` | shared | server-engine-timing |
 | `MAYA_ENGINE_WRAP_S` | shared | server-engine-timing |
 | `MAYA_FAIR_SLICE_S` | shared | server-engine-timing |
+| `MAYA_START_TIMEOUT_S` | shared | server-engine-timing |
 | `MAYA_LATE_CLOSE` | shared | thinking-soft |
 | `MAYA_LOOP_GUARD` | shared | server-apis |
 | `MAYA_LOOP_GUARD_COLLAPSE_MAX` | shared | server-apis |
@@ -2531,6 +2532,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `choose_gpus` | `family == "qwen4moe" [family]` | qwen4moe | gpus |
 | `maya.py` | `choose_gpus` | `family == "minimax" [family]` | mm3 | gpus |
 | `maya.py` | `choose_gpus` | `family == "hy4" [family]` | hy4 | gpus |
+| `maya.py` | `check_pc` | `family == "nemochonk" and a.backend != "hip" [family]` | - | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "deepseek" [family]` | ds4 | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "minimax" [family]` | mm3 | launcher-check-pc |
 | `maya.py` | `check_pc` | `family == "ik2" [family]` | ik2 | launcher-check-pc |
@@ -2546,6 +2548,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `check_pc` | `family == "hy4" [family]` | hy4 | launcher-check-pc |
 | `maya.py` | `check_pc` | `vram < 23 and not ds4 and not mm3 and family not in ("qwen", "qwen4moe", "hy4", "ik2") [family]` | hy4, ik2, maya, qwen4moe | launcher-check-pc |
 | `maya.py` | `check_pc` | `hy4 or ik2 or family == "qwen4moe" [family]` | qwen4moe | launcher-check-pc |
+| `maya.py` | `setup_title` | `fam == "deepseek" [family]` | ds4 | launcher-setup |
 | `maya.py` | `setup_title` | `FAMILY_TITLE.get(fam, Q.MODEL.get(fam, "")) [lookup]` | - | launcher-setup |
 | `maya.py` | `setup_title` | `Q.MODEL.get(fam, "") [lookup]` | - | launcher-setup |
 | `maya.py` | `parallel_ok` | `family == "ik2" [family]` | ik2 | parallel |
@@ -2602,6 +2605,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `server_command` | `config_family(cfg) == "ik2" [family]` | ik2 | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "ling" [family]` | ling | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "qwen4moe" [family]` | qwen4moe | launcher-server-command |
+| `maya.py` | `server_command` | `config_family(cfg) == "nemochonk" [family]` | - | launcher-server-command |
 | `maya.py` | `server_command` | `config_family(cfg) == "glm" [family]` | maya | launcher-server-command |
 | `maya.py` | `server_command` | `(ds4 or config_family(cfg) == "hy4") and pack is not None and (pack / PACK_SOURCES).exists() [family]` | hy4 | launcher-server-command |
 | `maya.py` | `server_command` | `{"deepseek": "DeepSeek's DSpark drafter", "minimax": "MiniMax's DSpark drafter", "hy4": "the MTP block or the DFly2 drafter"}.get( config_family(cfg), "DFlash2") [lookup]` | ds4, hy4, mm3 | launcher-server-command |
@@ -2625,6 +2629,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `_set_up` | `intel and family == "glm" [family]` | maya | launcher-setup |
 | `maya.py` | `_set_up` | `FAMILY_TITLE.get(family, Q.MODEL.get(family, family)) [lookup]` | - | launcher-setup |
 | `maya.py` | `_set_up` | `Q.MODEL.get(family, family) [lookup]` | - | launcher-setup |
+| `maya.py` | `_set_up` | `family == "deepseek" [family]` | ds4 | launcher-setup |
 | `maya.py` | `_set_up` | `config_family(prev) != family [family]` | - | launcher-setup |
 | `maya.py` | `_set_up` | `config_family(c) == family and c.get("backend", "cuda") == a.backend [family]` | - | launcher-setup |
 | `maya.py` | `_set_up` | `family == "deepseek" [family]` | ds4 | launcher-setup |
@@ -2634,6 +2639,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `_set_up` | `family == "ik2" [family]` | ik2 | launcher-setup |
 | `maya.py` | `_set_up` | `family == "ling" [family]` | ling | launcher-setup |
 | `maya.py` | `_set_up` | `family == "qwen4moe" [family]` | qwen4moe | launcher-setup |
+| `maya.py` | `_set_up` | `family == "nemochonk" [family]` | - | launcher-setup |
 | `maya.py` | `set_up_ds4` | `config_family(c) == "deepseek" and c.get("backend", "cuda") == prev.get("backend", "cuda") and Q.config_key(c) == quant [family]` | ds4 | launcher-setup |
 | `maya.py` | `mm3_own_dir` | `quant != "exl3" or not model_dir or exl3_folder_family(model_dir) != "minimax" [family]` | mm3 | launcher-other-families |
 | `maya.py` | `hy4_room_due` | `not WIN or (cfg.get("backend") or "cuda") != "cuda" or Path(str(cfg.get("exe") or "")).stem.lower() != "maya-hy4" [program]` | hy4 | room-report |
@@ -2648,10 +2654,12 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `maya.py` | `set_up_ling` | `config_family(prev) != "ling" [family]` | ling | launcher-setup |
 | `maya.py` | `set_up_qwen4moe` | `config_family(prev) != "qwen4moe" [family]` | qwen4moe | launcher-setup |
 | `maya.py` | `set_up_qwen4moe` | `config_family(prev) == "qwen4moe" [family]` | qwen4moe | launcher-setup |
+| `maya.py` | `set_up_nemochonk` | `config_family(prev) != "nemochonk" [family]` | - | launcher-setup |
 | `maya.py` | `model_option` | `family == "glm" [family]` | maya | launcher-setup |
 | `maya.py` | `model_option` | `family == "qwen" [family]` | maya | launcher-setup |
 | `maya.py` | `model_option` | `family == "ik2" [family]` | ik2 | launcher-setup |
 | `maya.py` | `model_option` | `family == "qwen4moe" [family]` | qwen4moe | launcher-setup |
+| `maya.py` | `model_option` | `family == "nemochonk" [family]` | - | launcher-setup |
 | `maya.py` | `model_option` | `family == "ling" [family]` | ling | launcher-setup |
 | `maya.py` | `model_option` | `family == "deepseek" and key == Q.DS4_1214_MODEL_KEY [family]` | ds4 | launcher-setup |
 | `maya.py` | `model_option` | `{"deepseek": (DS4, "ds4_quant"), "hy4": (HY4, "hy4_quant")}.get(family, (MM3, "mm3_quant")) [lookup]` | ds4, hy4 | launcher-setup |
@@ -2678,7 +2686,7 @@ Each test in `maya.py`, `serve/server.py`, `serve/models.py`, in the order of th
 | `serve/server.py` | `main` | `models.family(cfg) == "ik2" [family]` | ik2 | layer-split |
 | `serve/server.py` | `main` | `models.family(cfg) == "ling" [family]` | ling | layer-split |
 | `serve/server.py` | `main` | `models.family(cfg) == "ling" and target_p.is_file() [family]` | ling | layer-split |
-| `serve/server.py` | `main` | `models.family(cfg) == "qwen4moe" [family]` | qwen4moe | layer-split |
+| `serve/server.py` | `main` | `models.family(cfg) in ("qwen4moe", "nemochonk") [family]` | qwen4moe | layer-split |
 | `serve/server.py` | `main` | `models.family(cfg) == "deepseek" [family]` | ds4 | layer-split |
 | `serve/models.py` | `pack_of` | `family(cfg) in ("ling", "qwen4moe", "nemochonk") [family]` | ling, qwen4moe | models-family |
 | `serve/models.py` | `pack_of` | `not p and family(cfg) in ("ik2", "ling", "qwen4moe", "nemochonk") and own_gguf and cfg.get("tokenizer") [family]` | ik2, ling, qwen4moe | models-family |
