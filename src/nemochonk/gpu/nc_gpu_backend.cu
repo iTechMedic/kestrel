@@ -19287,52 +19287,9 @@ static nc::nc_gpu_reclaim_result nc_gpu_reclaim_probe(uint64_t raw_avail) {
                      (double) raw_avail / (double) (1ull << 30));
         return r;
     }
-    nc::nc_gpu_reclaim_inputs in;
-    {
-        std::ifstream f("/proc/meminfo");
-        in.meminfo.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    }
-    in.gtt_used = 0;
-    for (int i = 0; i < 64; ++i) {   // (the DRM cards by number; one that is not there reads as nothing)
-        std::ifstream g("/sys/class/drm/card" + std::to_string(i) + "/device/mem_info_gtt_used");
-        unsigned long long v = 0;
-        if ((g >> v) && v > 0) { in.gtt_used = nc::nc_sat_add(in.gtt_used, static_cast<uint64_t>(v)); }
-    }
-    // The tightest cgroup v2 limit on the way to the root (ds4's ram_avail() rule): the limit less
-    // what is charged, the page cache counted as free (the kernel takes it back).
-    in.cgroup_room = std::numeric_limits<uint64_t>::max();
-    {
-        std::string cg;
-        {
-            std::ifstream f("/proc/self/cgroup");   // "0::/user.slice/..."
-            std::string all((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            const size_t at = all.find("0::");
-            if (at != std::string::npos) {
-                cg = all.substr(at + 3);
-                cg = cg.substr(0, cg.find('\n'));
-            }
-        }
-        const bool have_cg = !cg.empty();   // "0::/..." found ("/" included); else no v2 path: no limit known
-        if (have_cg) {
-            for (;;) {
-                const std::string dir = "/sys/fs/cgroup" + (cg == "/" ? std::string() : cg);
-                uint64_t lim = 0, cur = 0, file = 0;
-                {
-                    std::ifstream f(dir + "/memory.max");
-                    std::string mx;
-                    if ((f >> mx) && mx.compare(0, 3, "max") != 0) { lim = std::strtoull(mx.c_str(), nullptr, 10); }
-                }
-                { std::ifstream f(dir + "/memory.current"); f >> cur; }
-                { std::ifstream st(dir + "/memory.stat"); std::string k; uint64_t v = 0;
-                  while (st >> k >> v) { if (k == "file") { file = v; } } }
-                in.cgroup_room = std::min(in.cgroup_room, nc::nc_cgroup_room_bytes(lim, cur, file));
-                if (cg.empty() || cg == "/") { break; }
-                const size_t sl = cg.rfind('/');
-                cg = (sl == 0 || sl == std::string::npos) ? "/" : cg.substr(0, sl);
-            }
-        }
-    }
-    return nc::nc_gpu_reclaim_account(true, raw_avail, in);
+    // (Kestrel 0.3.4) the telemetry reads and the bounded credit are the shared accounting
+    // (include/maya/platform/gpu_reclaim.hpp, also used by maya-ik2); the gate above is nemochonk's.
+    return maya::reclaim::probe_linux(raw_avail);
 #else
     return r;
 #endif
