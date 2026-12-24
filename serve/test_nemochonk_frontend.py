@@ -512,16 +512,236 @@ class TestNemoChonkFrontend(unittest.TestCase):
                              ["MTP", "Lookup"])
 
 
+    def test_per_request_thinking_budget_and_reasoning_budget(self):
+        # Regression for #2109: per-request thinking_budget / reasoning_budget override the server budget
+        # without mutating svc.think_budget, across both _think_nc and native think_open=1 paths.
+        from serve.server import StrataEngine
+        sp = self.tok.special_tokens
+        long_think = [sp["[THINK]"]] + self.tok.encode(
+            "".join(f"Step {i}: checking cache lock {i * 7 + 3} layout. " for i in range(120))
+        )
+        answer = self.tok.encode("Final implementation.")
+
+        for field in ("thinking_budget", "reasoning_budget"):
+            with self.subTest(path="server_nc", field=field):
+                eng = BudgetMockEng(long_think, answer, think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+                svc = Service(eng, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+                svc.think_budget = 32768
+                req = {"messages": [{"role": "user", "content": "LRU cache"}],
+                       "reasoning_effort": "max", field: 256, "max_tokens": 3072}
+                svc.check_request(req)
+                m, t, kw = openai_to_messages(req, nemochonk=True)
+                ids, thinking, mnew = svc.prepare(m, t, kw, 3072)
+                items = list(svc.run(ids, thinking, t, mnew, req, cancel=threading.Event()))
+                evs = [v for k, v in items if k == "event"]
+                reasoning = "".join(e.text for e in evs if e.kind == "reasoning")
+                content = "".join(e.text for e in evs if e.kind == "content")
+                self.assertEqual(content, "Final implementation.")
+                self.assertTrue(reasoning.rstrip().endswith("."))
+                # Soft budget was 256 (not 2303): reasoning closes near 256 tokens, well below 2303.
+                self.assertGreaterEqual(len(self.tok.encode(reasoning)), 256)
+                self.assertLess(len(self.tok.encode(reasoning)), 400)
+                self.assertEqual(len(eng.calls), 2)
+                self.assertEqual(eng.calls[0][2]["_think_nc"]["soft"], 256)
+                self.assertEqual(eng.calls[0][2]["_think_nc"]["hard"], 768)
+                self.assertEqual(svc.think_budget, 32768)
+        # (upstream's test continues with a native think_open=1 engine: that serve branch came with v1.2.36's
+        #  native think_open closing (0212016b), which Kestrel's 1.2.19-based server.py and v1.2.35 nemochonk
+        #  engine do not carry - the Phase 16A Class D bundle.  Only the _think_nc path, the one this engine
+        #  gets, is pinned here.)
+
+    def test_per_request_budget_uncapped_zero_and_answer_reserve(self):
+        sp = self.tok.special_tokens
+        long_think = [sp["[THINK]"]] + self.tok.encode(
+            "".join(f"Step {i}: checking component {i * 7 + 3} layout. " for i in range(120))
+        )
+        answer = self.tok.encode("Done.")
+
+        # 1. Explicit per-request thinking_budget applies even when max_tokens is omitted (uncapped request)
+        eng1 = BudgetMockEng(long_think, answer, think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+        svc1 = Service(eng1, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        svc1.think_budget = 32768
+        req1 = {"messages": [{"role": "user", "content": "hi"}], "thinking_budget": 256}
+        svc1.check_request(req1)
+        m, t, kw = openai_to_messages(req1, nemochonk=True)
+        ids, thinking, mnew = svc1.prepare(m, t, kw, None)
+        items1 = list(svc1.run(ids, thinking, t, mnew, req1, cancel=threading.Event()))
+        self.assertEqual(len(eng1.calls), 2)
+        self.assertEqual(eng1.calls[0][2]["_think_nc"]["soft"], 256)
+        self.assertEqual("".join(v.text for k, v in items1 if k == "event" and v.kind == "content"), "Done.")
+
+        # 2. Explicit thinking_budget=0 disables the budget for that request even when capped and server budget > 0
+        full = long_think[:120] + [sp["[/THINK]"]] + answer
+        eng2 = BudgetMockEng(full, self.tok.encode("WRONG"), think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+        svc2 = Service(eng2, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        svc2.think_budget = 32768
+        req2 = {"messages": [{"role": "user", "content": "hi"}], "thinking_budget": 0, "max_tokens": 3072}
+        svc2.check_request(req2)
+        ids2, thinking2, mnew2 = svc2.prepare(m, t, kw, 3072)
+        items2 = list(svc2.run(ids2, thinking2, t, mnew2, req2, cancel=threading.Event()))
+        self.assertEqual(len(eng2.calls), 1)
+        self.assertNotIn("_think_nc", eng2.calls[0][2])
+        self.assertEqual("".join(v.text for k, v in items2 if k == "event" and v.kind == "content"), "Done.")
+
+        # 3. Explicit answer_reserve controls the reserved tail within max_tokens
+        eng3 = BudgetMockEng(long_think, answer, think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+        svc3 = Service(eng3, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        svc3.think_budget = 32768
+        req3 = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 3072, "answer_reserve": 1024}
+        svc3.check_request(req3)
+        list(svc3.run(ids2, thinking2, t, mnew2, req3, cancel=threading.Event()))
+        self.assertEqual(eng3.calls[0][2]["_think_nc"]["soft"], 2047)
+        self.assertEqual(eng3.calls[0][2]["_think_nc"]["hard"], 2559)
+
+        # 4. answer_reserve works even when server think_budget is 0
+        eng4 = BudgetMockEng(long_think, answer, think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+        svc4 = Service(eng4, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        svc4.think_budget = 0
+        req4 = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 8192, "answer_reserve": 2048}
+        svc4.check_request(req4)
+        ids4, thinking4, mnew4 = svc4.prepare(m, t, kw, 8192)
+        list(svc4.run(ids4, thinking4, t, mnew4, req4, cancel=threading.Event()))
+        self.assertEqual(eng4.calls[0][2]["_think_nc"]["soft"], 6143)
+
+        # 5. answer_reserve=0 lets explicit thinking_budget exceed the default 1/4 reserve cap
+        eng5 = BudgetMockEng(long_think, answer, think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+        svc5 = Service(eng5, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        svc5.think_budget = 32768
+        req5 = {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 3072,
+                "thinking_budget": 2500, "answer_reserve": 0}
+        svc5.check_request(req5)
+        list(svc5.run(ids2, thinking2, t, mnew2, req5, cancel=threading.Event()))
+        self.assertEqual(eng5.calls[0][2]["_think_nc"]["soft"], 2500)
+
+        # 6. GLM-5.3 think_budget_max must not raise an explicit per-request thinking_budget
+        eng6 = BudgetMockEng(long_think, answer, think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+        svc6 = Service(eng6, self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        svc6.think_budget = 32768
+        svc6.think_budget_max = 65536
+        req6 = {"messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "max",
+                "thinking_budget": 256, "max_tokens": 3072}
+        svc6.check_request(req6)
+        list(svc6.run(ids2, thinking2, t, mnew2, req6, cancel=threading.Event()))
+        self.assertEqual(eng6.calls[0][2]["_think_nc"]["soft"], 256)
+
+    def test_per_request_budget_http_chat_and_responses(self):
+        # End-to-end HTTP test mirroring #2109: control gets 2303, thinking_budget/reasoning_budget=256 get 256,
+        # server /api/thinking-budget stays 32768, invalid budget returns HTTP 400.
+        import urllib.error
+        import urllib.request
+        from serve.server import serve
+        sp = self.tok.special_tokens
+        long_think = [sp["[THINK]"]] + self.tok.encode(
+            "".join(f"Step {i}: checking cache lock {i * 7 + 3} layout. " for i in range(120))
+        )
+        answer = self.tok.encode("LRU answer.")
+        eng = BudgetMockEng(long_think, answer, think_end_id=sp["[/THINK]"], eos_id=sp["</s>"])
+        svc = Service(eng, self.tok, self.tpl, model_name="mistral-5-nano-maya-l-128k")
+        svc.think_budget = 32768
+        httpd = serve(svc, port=0)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+
+        def req_json(path, payload=None):
+            data = None if payload is None else json.dumps(payload).encode("utf-8")
+            r = urllib.request.Request(
+                base + path, data=data,
+                headers={"Content-Type": "application/json"} if data is not None else {},
+            )
+            try:
+                with urllib.request.urlopen(r, timeout=15) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read().decode("utf-8"))
+
+        try:
+            code, tb0 = req_json("/api/thinking-budget")
+            self.assertEqual(code, 200)
+            self.assertEqual(tb0["budget"], 32768)
+
+            base_body = {
+                "model": "mistral-5-nano-maya-l-128k",
+                "messages": [{"role": "user", "content": "Design an LRU cache."}],
+                "reasoning_effort": "max",
+                "max_tokens": 3072,
+                "stream": False,
+            }
+            for extra, expected_soft in (
+                ({}, 2303),
+                ({"thinking_budget": 256}, 256),
+                ({"reasoning_budget": 256}, 256),
+                ({"answer_reserve": 1024}, 2047),
+            ):
+                eng.calls.clear()
+                code, body = req_json("/v1/chat/completions", {**base_body, **extra})
+                self.assertEqual(code, 200, body)
+                self.assertEqual(body["choices"][0]["message"]["content"], "LRU answer.")
+                self.assertEqual(eng.calls[0][2]["_think_nc"]["soft"], expected_soft)
+
+            # /v1/responses also honors per-request thinking_budget
+            eng.calls.clear()
+            code, rbody = req_json("/v1/responses", {
+                "model": "mistral-5-nano-maya-l-128k",
+                "input": "Design an LRU cache.",
+                "max_output_tokens": 3072,
+                "thinking_budget": 256,
+            })
+            self.assertEqual(code, 200, rbody)
+            self.assertEqual(eng.calls[0][2]["_think_nc"]["soft"], 256)
+
+            # Invalid value fails fast with HTTP 400
+            code, err = req_json("/v1/chat/completions", {**base_body, "thinking_budget": -10})
+            self.assertEqual(code, 400, err)
+
+            # Server-wide budget remains untouched
+            code, tb1 = req_json("/api/thinking-budget")
+            self.assertEqual(code, 200)
+            self.assertEqual(tb1["budget"], 32768)
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    def test_per_request_budget_validation_and_responses_passthrough(self):
+        from serve.responses import normalize_request
+        svc = Service(MockEng([]), self.tok, self.tpl, model_name="nemochonk-nano-95b")
+        # Matching aliases and integral floats are accepted and normalized to int
+        ok = {"thinking_budget": 256.0, "reasoning_budget": 256, "answer_reserve": 512.0}
+        svc.check_request(ok)
+        self.assertEqual(ok["thinking_budget"], 256)
+        self.assertEqual(ok["reasoning_budget"], 256)
+        self.assertEqual(ok["answer_reserve"], 512)
+        # Invalid types, ranges, or conflicting aliases raise ValueError (HTTP 400)
+        for bad in (
+            {"thinking_budget": True},
+            {"thinking_budget": -1},
+            {"thinking_budget": 12.5},
+            {"thinking_budget": "256"},
+            {"thinking_budget": float("nan")},
+            {"thinking_budget": float("inf")},
+            {"thinking_budget": 300000},
+            {"reasoning_budget": -5},
+            {"answer_reserve": True},
+            {"answer_reserve": -1},
+            {"answer_reserve": 300000},
+            {"thinking_budget": 256, "reasoning_budget": 512},
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    svc.check_request(dict(bad))
+        # Responses API accepts and forwards per-request budget and reserve fields
+        norm = normalize_request({"input": "hi", "max_output_tokens": 3072,
+                                  "thinking_budget": 256, "answer_reserve": 512})
+        self.assertEqual(norm["thinking_budget"], 256)
+        self.assertEqual(norm["answer_reserve"], 512)
+
 class PerRequestReasoningControls(unittest.TestCase):
-    """Upstream issue #2109 (open, no fix upstream as of 51748ca0): a Mistral 5 Nano request that names a
-    thinking budget in its body gets no per-request budget, and the reporter read that as a broken feature.
-    What Kestrel's NemoChonk path honours per request is the *level* - `reasoning_effort`, and Anthropic's
-    `thinking` (whose budget_tokens is read as a level, the way GLM's and Hy4's are) - and `max_tokens`, which
-    caps the whole answer and, when it is small, reserves room in it so the thinking closes and an answer still
-    comes (the tests above).  The token budget itself is the run config's `thinking_budget`, live from Settings >
-    Chat defaults, and a request cannot set it: no field of that name is read anywhere, so a client that sends
-    one gets the server's budget and no error.  These pin that, so that the day NemoChonk gets a per-request
-    budget it is a decision with a test behind it, not a field that started working by accident."""
+    """Upstream issue #2109, fixed by upstream PR #2148 (merged v1.2.38) and adopted by Kestrel in 0.3.4: a
+    request may now name `thinking_budget` / `reasoning_budget` (and `answer_reserve`) per request, without
+    touching the server-wide budget.  What this class pins is the boundary that remains: the fields never reach
+    the chat template's kwargs (the prompt shape is the server's), the server-wide budget is never mutated, and
+    a request that names no budget gets exactly what it got before - the level (`reasoning_effort`, Anthropic's
+    `thinking`, read as a level the way GLM's and Hy4's are) and `max_tokens` with its tiny-limit answer
+    reserve, unchanged.  The 15C pin ("no field of that name is read anywhere") was deliberately lifted here,
+    with upstream's tests ported beside these."""
 
     def setUp(self):
         self.tpl = ChatTemplate(TPL_PATH)
@@ -536,7 +756,9 @@ class PerRequestReasoningControls(unittest.TestCase):
         svc.think_budget = budget
         return svc, eng
 
-    def test_a_named_budget_reaches_neither_the_template_nor_the_engine(self):
+    def test_a_named_budget_applies_to_its_request_alone(self):
+        # (0.3.4, upstream #2148): the field reaches the ENGINE for this request - it never did before - but
+        # never the template's kwargs, and the server-wide budget stays what the config set.
         for field in ("thinking_budget", "reasoning_budget"):
             with self.subTest(field=field):
                 plain = {"messages": [{"role": "user", "content": "hi"}]}
@@ -548,15 +770,15 @@ class PerRequestReasoningControls(unittest.TestCase):
                 list(svc.run(ids, thinking, t, mnew, {"max_tokens": 8192, field: 256}, cancel=threading.Event()))
                 self.assertEqual(svc.think_budget, 32768)      # (the server-wide budget: untouched)
                 smp = eng.calls[0][2]
-                self.assertNotIn("_think_budget", smp)         # (what sampling_keys turns into GEN's think_budget=)
-                self.assertGreater(smp["_think_nc"]["hard"], 256)   # (its close: max_new minus the answer's reserve)
-                # the same request without the field, run against its own service: the engine is told the same thing
+                self.assertEqual(smp["_think_nc"]["soft"], 256)     # (the request's budget: the soft close)
+                self.assertEqual(smp["_think_nc"]["hard"], 768)     # (soft + THINK_GRACE)
+                # the same request without the field, run against its own service: the config's budget rules,
+                # lowered by the answer reserve the capped NemoChonk output keeps (8192 -> 6143 soft, 6655 hard)
                 svc2, eng2 = self.service()
                 m2, t2, kw2 = openai_to_messages(plain, nemochonk=True)
                 i2, th2, mn2 = svc2.prepare(m2, t2, kw2, 8192)
                 list(svc2.run(i2, th2, t2, mn2, {"max_tokens": 8192}, cancel=threading.Event()))
-                self.assertEqual({k: v for k, v in smp.items() if k.startswith("_think")},
-                                 {k: v for k, v in eng2.calls[0][2].items() if k.startswith("_think")})
+                self.assertEqual(eng2.calls[0][2]["_think_nc"]["hard"], 6655)
 
     def test_the_level_a_request_names_is_honoured_both_ways(self):
         _, _, kw = openai_to_messages({"messages": [{"role": "user", "content": "hi"}],

@@ -27,7 +27,7 @@ been measured here and the plain upstream route did not work on this hardware.
 | **Pictures** | Yes — the model's BF16 vision projector (`mmproj`, ~3.3 GB), downloaded by the setup unless `--no-vision`. |
 | **Drafting** | MTP, built into the GGUF. `auto` (the engine decides and says so at start), `mtp`, or off. |
 | **Concurrency** | One answer at a time. No `--parallel`. |
-| **Endpoints** | OpenAI `/v1/chat/completions`, `/v1/models`, `/health`; Anthropic `/v1/messages`; streaming; reasoning with `reasoning_effort` low / high / max; tool calling. |
+| **Endpoints** | OpenAI `/v1/chat/completions`, `/v1/models`, `/health`; Anthropic `/v1/messages`; streaming; reasoning with `reasoning_effort` low / high / max; tool calling. Since 0.3.4 a request may also cap its own thinking: `thinking_budget` (alias `reasoning_budget`, `0` = no cap) and `answer_reserve` on any of the three endpoints (upstream #2148) — the server-wide budget is never changed by them, and Anthropic `thinking.budget_tokens` stays a level, not a cap. |
 
 ## Install
 
