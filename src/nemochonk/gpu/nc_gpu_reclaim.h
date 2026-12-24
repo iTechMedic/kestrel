@@ -10,8 +10,10 @@
 // exits budgets ~10 GiB instead of ~100 GiB, skips whole-file UMA direct registration, and spills
 // thousands of experts into the slow tiers. Kestrel's ds4/hy4/GLM engines already count the pool
 // (ds4 ram_avail(), glmfast::gpu_pool_reclaimable(), hy4); this is the same accounting for
-// nemochonk, opt-in through MAYA_NC_GPU_RECLAIM=1 (unset or =0: the raw MemAvailable, exactly as
-// before).
+// nemochonk.  On Linux with a HIP build it is the default since 0.3.4 (validated on the reference
+// rig, phase 16D: decode 11.6 -> 69.7 tok/s starting after a DeepSeek run, no reboot): unset uses
+// it, and MAYA_NC_GPU_RECLAIM=0 is the emergency opt-out back to the raw MemAvailable, exactly the
+// old behavior.  =1 is the explicit opt-in, the same as the default.
 //
 // The credit is bounded by the memory that no other /proc/meminfo line accounts for:
 //
@@ -62,13 +64,15 @@ inline uint64_t nc_sat_sub(uint64_t a, uint64_t b) {
     return a > b ? a - b : 0;
 }
 
-// MAYA_NC_GPU_RECLAIM's decision, from the env value: only "1"/"on"/"true" enable it (the
-// engine's env_flag words). Unset, empty, "0"/"off"/"false" and anything unparseable stay off -
-// the experimental default is the old behavior.
+// MAYA_NC_GPU_RECLAIM's decision, from the env value.  Default on (0.3.4, after the phase 16D
+// rig validation): only the engine's explicit off words "0"/"off"/"false" keep the raw
+// MemAvailable - the emergency opt-out.  Unset, empty, "1"/"on"/"true" and anything unparseable
+// use the accounting: an unparseable value is not an explicit opt-out, and the accounting itself
+// stays conservative whenever the telemetry cannot be proven (see nc_gpu_reclaim_account).
 inline bool nc_gpu_reclaim_enabled(const char * env_value) {
-    if (!env_value || !*env_value) { return false; }
-    return std::strcmp(env_value, "1") == 0 || std::strcmp(env_value, "on") == 0 ||
-           std::strcmp(env_value, "true") == 0;
+    if (!env_value || !*env_value) { return true; }
+    return !(std::strcmp(env_value, "0") == 0 || std::strcmp(env_value, "off") == 0 ||
+             std::strcmp(env_value, "false") == 0);
 }
 
 // One "Key: <digits> kB" line of /proc/meminfo, in bytes. Strict: digits only (no sign, no
@@ -165,7 +169,7 @@ struct nc_gpu_reclaim_inputs {
 };
 
 struct nc_gpu_reclaim_result {
-    bool     enabled   = false;   // MAYA_NC_GPU_RECLAIM said yes
+    bool     enabled   = false;   // the accounting ran (default on; =0/off/false keeps this false)
     bool     applied   = false;   // credit > 0 was added to the raw availability
     uint64_t raw_avail = 0;       // what the caller read as MemAvailable (its own fallback if unreadable)
     uint64_t pool      = 0;       // GPUReclaim as reported (0: absent or zero)

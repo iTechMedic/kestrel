@@ -19268,17 +19268,25 @@ static int env_flag(const char * name) {
     return -1;
 }
 
-// (Kestrel) MAYA_NC_GPU_RECLAIM=1: the GPUReclaim-aware host availability for the UMA *device* plan
+// (Kestrel) MAYA_NC_GPU_RECLAIM: the GPUReclaim-aware host availability for the UMA *device* plan
 // (see gpu/nc_gpu_reclaim.h for the accounting and its bounds). This glue reads /proc/meminfo, the
 // live per-DRM-card GTT counters and the cgroup v2 limits and feeds the pure, unit-tested
-// nc::nc_gpu_reclaim_account(). Off (unset or =0), non-Linux and non-HIP builds: the effective
-// availability equals the raw MemAvailable read by the caller - exactly the old behavior.
+// nc::nc_gpu_reclaim_account(). Default on since 0.3.4 (phase 16D rig validation); the emergency
+// opt-out MAYA_NC_GPU_RECLAIM=0/off/false keeps the raw MemAvailable - exactly the old behavior -
+// and says so once at startup. Non-Linux and non-HIP builds: the effective availability equals the
+// raw MemAvailable read by the caller, as before.
 static nc::nc_gpu_reclaim_result nc_gpu_reclaim_probe(uint64_t raw_avail) {
     nc::nc_gpu_reclaim_result r;
     r.raw_avail = raw_avail;
     r.effective = raw_avail;
 #if defined(MAYA_USE_HIP) && defined(__linux__)
-    if (env_flag("MAYA_NC_GPU_RECLAIM") != 1) { return r; }
+    if (env_flag("MAYA_NC_GPU_RECLAIM") == 0) {   // (the explicit off words only: =0 / off / false)
+        std::fprintf(stderr,
+                     "nemochonk: GPUReclaim accounting disabled by MAYA_NC_GPU_RECLAIM; budgeting on "
+                     "raw MemAvailable %.1f GiB\n",
+                     (double) raw_avail / (double) (1ull << 30));
+        return r;
+    }
     nc::nc_gpu_reclaim_inputs in;
     {
         std::ifstream f("/proc/meminfo");
@@ -20222,14 +20230,15 @@ class cuda_backend final : public backend {
         const double uma_headroom_ovr = env_double("MAYA_NC_UMA_HEADROOM_GIB");
         const uint64_t ram_total = host_mem_total_bytes();
         const uint64_t ram_avail_raw = host_mem_available_bytes();
-        // (Kestrel) MAYA_NC_GPU_RECLAIM=1 counts the GPU driver page pool (TTM: /proc/meminfo's
-        // GPUReclaim) toward the UMA *device* plan: the plan's cap gates the whole-file direct
-        // registration and the helper's GTT share, and those are GPU allocations - the kernel's
-        // ttm_pool_alloc() takes pool pages first, so they are free memory today (measured, phase
-        // 16C: a reload reused ~79 GiB of pool pages). Host-side budgets (RAM-tier experts, host
-        // KV, the Linux RAM budget below) keep the raw MemAvailable: for them the pool is only
-        // reclaimable under pressure, not proven reusable, and inflating them is not this fix's
-        // claim. =0 / unset: ram_avail == ram_avail_raw everywhere, the old behavior.
+        // (Kestrel) MAYA_NC_GPU_RECLAIM (default on, Linux+HIP) counts the GPU driver page pool (TTM:
+        // /proc/meminfo's GPUReclaim) toward the UMA *device* plan: the plan's cap gates the
+        // whole-file direct registration and the helper's GTT share, and those are GPU allocations -
+        // the kernel's ttm_pool_alloc() takes pool pages first, so they are free memory today
+        // (measured, phase 16C: a reload reused ~79 GiB of pool pages). Host-side budgets (RAM-tier
+        // experts, host KV, the Linux RAM budget below) keep the raw MemAvailable: for them the pool
+        // is only reclaimable under pressure, not proven reusable, and inflating them is not this
+        // fix's claim - the reclaimable memory is promised once, to the device plan. =0/off/false:
+        // ram_avail == ram_avail_raw everywhere, the old behavior.
         const nc::nc_gpu_reclaim_result gpu_reclaim = nc_gpu_reclaim_probe(ram_avail_raw);
         const uint64_t ram_avail = gpu_reclaim.effective;
         if (gpu_reclaim.enabled) {
@@ -41088,7 +41097,7 @@ int run_cuda_rhelper_serve(const model & m, const cuda_backend_options & opt, co
     NCCK(cudaMemGetInfo(&free_b0, &tot_b0));
     const uint64_t ram_total = host_mem_total_bytes();
     // (Kestrel) the helper's workspace is a GPU allocation on this device: the GPUReclaim-aware
-    // availability applies here too (MAYA_NC_GPU_RECLAIM=1; =0/unset: the raw MemAvailable).
+    // availability applies here too (default on, Linux+HIP; MAYA_NC_GPU_RECLAIM=0: the raw MemAvailable).
     const uint64_t ram_avail = nc_gpu_reclaim_probe(host_mem_available_bytes()).effective;
     uma_dev_mem udm;
     udm.integrated   = integrated;

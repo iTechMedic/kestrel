@@ -1,5 +1,6 @@
 // (Kestrel) Unit tests for MAYA_NC_GPU_RECLAIM: the GPUReclaim-aware host-memory accounting for
-// the nemochonk UMA device plan. These exercise the production code (gpu/nc_gpu_reclaim.h, the
+// the nemochonk UMA device plan (default on since 0.3.4; =0/off/false is the emergency opt-out).
+// These exercise the production code (gpu/nc_gpu_reclaim.h, the
 // same functions nc_gpu_reclaim_probe() feeds) with synthetic and real-snapshot /proc/meminfo
 // texts - no duplicated formula. The planner half uses the production nc_uma_plan.h.
 //
@@ -221,15 +222,15 @@ void test_cgroup_limits() {
     check(nc::nc_cgroup_room_bytes(0, 5 * GiB, 0) == std::numeric_limits<uint64_t>::max(), "cgroup: no limit = no cap");
 }
 
-// 9 + 10. Opt-out and unset keep the old behavior (env decision + accounting both).
-void test_opt_out_and_unset() {
-    check(!nc::nc_gpu_reclaim_enabled(nullptr), "unset: disabled");
-    check(!nc::nc_gpu_reclaim_enabled(""), "empty: disabled");
-    check(!nc::nc_gpu_reclaim_enabled("0"), "=0: disabled");
+// 9 + 10. Default on (0.3.4) and the emergency opt-out (env decision + accounting both).
+void test_default_on_and_opt_out() {
+    check(nc::nc_gpu_reclaim_enabled(nullptr), "unset: enabled (default on)");
+    check(nc::nc_gpu_reclaim_enabled(""), "empty: enabled (default on)");
+    check(!nc::nc_gpu_reclaim_enabled("0"), "=0: disabled (emergency opt-out)");
     check(!nc::nc_gpu_reclaim_enabled("off"), "=off: disabled");
     check(!nc::nc_gpu_reclaim_enabled("false"), "=false: disabled");
-    check(!nc::nc_gpu_reclaim_enabled("maybe"), "unparseable: disabled");
-    check(nc::nc_gpu_reclaim_enabled("1"), "=1: enabled");
+    check(nc::nc_gpu_reclaim_enabled("maybe"), "unparseable: enabled (takes the default, not an explicit opt-out)");
+    check(nc::nc_gpu_reclaim_enabled("1"), "=1: enabled (explicit opt-in, same as the default)");
     check(nc::nc_gpu_reclaim_enabled("on"), "=on: enabled");
     check(nc::nc_gpu_reclaim_enabled("true"), "=true: enabled");
 
@@ -239,6 +240,10 @@ void test_opt_out_and_unset() {
     const auto r = account(s, false, 0);   // MAYA_NC_GPU_RECLAIM=0 on the same 16C state
     check(!r.enabled && !r.applied && r.effective == r.raw_avail, "=0: raw behavior preserved");
     check(rig_device_budget(r.effective) == rig_device_budget(r.raw_avail), "=0: budget identical to legacy");
+    // The default (unset env -> enabled) on the same state credits the pool: the 16D arm-B behavior.
+    const auto on = account(s, nc::nc_gpu_reclaim_enabled(nullptr), 0);
+    check(on.enabled && on.applied && on.effective > r.raw_avail + (uint64_t) (80 * GiB),
+          "unset: the default credits the pool (16D arm B)");
 }
 
 // 11. Low memory where even the adjusted availability stays insufficient: the plan stays small.
@@ -307,7 +312,7 @@ int main() {
     test_no_gpureclaim_line();
     test_malformed_data();
     test_cgroup_limits();
-    test_opt_out_and_unset();
+    test_default_on_and_opt_out();
     test_low_memory_stays_insufficient();
     test_two_amd_devices();
     test_host_budgeting_preserved();

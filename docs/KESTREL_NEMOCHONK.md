@@ -82,6 +82,35 @@ reaches the engine as **whole GiB, rounded down**: `--ram-gb` is read with `strt
 `30.0` is not a number to it and the engine stops before it loads anything.  On the reference rig the tier
 computed above is passed as `--ram-gb 29`.
 
+## The GPU driver's page pool counts as memory (Linux, AMD; since 0.3.4)
+
+Memory a GPU program frees does not go back to the kernel right away — it stays in the driver's page pool, shown
+as **`GPUReclaim`** in `/proc/meminfo` (kernels 6.13 and newer). `MemAvailable` deliberately leaves that pool out,
+so a NemoChonk start right after another engine ends — DeepSeek, say — sees ~22 GiB free on a 128 GiB PC, budgets
+the experts into the slow RAM tier, and decodes at ~12 tok/s instead of ~70, with 100 GiB of the pool sitting
+unused. The kernel hands those same pages to the next GPU allocation first, so for the GPU's own plans they *are*
+available memory. (Reference rig, Phases 16C/16D: one DeepSeek run leaves ~87–120 GiB in the pool; counting it
+took sustained decode from 11.6 to 69.7 tok/s with no reboot, no pool drain and no root.)
+
+On Linux with an AMD (HIP) build the engine therefore counts the pool back in — **by default since 0.3.4**, the
+same accounting its DeepSeek/Hy4/GLM engines already use. The credit is the pool, bounded so it can never promise
+memory twice or invent any: never more than the RAM no other accounting line explains (total, less available, less
+what processes and the kernel hold, less the live GTT of running programs), and less any cgroup limit. Only the
+GPU-side plan gets the credit — the RAM expert tier and the host KV cache keep reading the raw `MemAvailable`,
+because pool pages are proven reusable for GPU allocations, not for host ones — so the same memory is never
+promised to both. A missing, malformed or zero counter credits nothing, and the engine budgets exactly as it used
+to. One line at start says what happened:
+
+```
+nemochonk: GPUReclaim accounting on: pool 120.5 GiB, live GTT 0.0 GiB, unaccounted room 99.4 GiB,
+           credited 99.4 GiB -> effective RAM avail 121.6 GiB (raw 22.2 GiB)
+```
+
+**Emergency opt-out:** `MAYA_NC_GPU_RECLAIM=0` (also `off`/`false`) returns the engine to the old raw-`MemAvailable`
+budgeting; it says so once at startup. `=1` is the same as the default. This is a budgeting decision only: no
+root, no debugfs, no pool draining, no kernel change, no reboot. Explicit memory limits (`--ram-gb`, the headroom
+knob) are untouched by it.
+
 ## Memory
 
 | PC | What happens |
