@@ -86,6 +86,40 @@ int main() {
         check(r.credit == r.room, "the credit is the room when the pool is larger");
     }
 
+    // the phase 16F reading: the GPUReclaim counter above physical RAM itself (153.1 GiB reported
+    // on the 125.0 GiB rig after the DeepSeek stop; the kernel counter, not a physical count - the
+    // exact kernel-side reason is unresolved offline, see validation phase 16C/16F). The credit is
+    // bounded by the unaccounted room, so the impossible excess contributes nothing.
+    {
+        const uint64_t total_kib = 131064664ull;   // the rig's MemTotal (125.0 GiB)
+        const uint64_t avail_kib = 25480397ull;    // raw MemAvailable at the 16F activation (24.3 GiB)
+        const uint64_t held_kib  = 1304972ull;     // the held lines of the same snapshot (1.2 GiB)
+        const uint64_t pool_kib  = 160581632ull;   // GPUReclaim as the kernel reported it (153.1 GiB)
+        gpu_reclaim_inputs in;
+        in.meminfo =
+            "MemTotal:       " + std::to_string(total_kib) + " kB\n"
+            "MemAvailable:   " + std::to_string(avail_kib) + " kB\n"
+            "AnonPages:        124780 kB\n"
+            "Shmem:             14336 kB\n"
+            "SUnreclaim:       623616 kB\n"
+            "KernelStack:       20000 kB\n"
+            "PageTables:       307200 kB\n"
+            "Unevictable:           0 kB\n"
+            "Percpu:            10240 kB\n"
+            "VmallocUsed:      204800 kB\n"
+            "Zswap:                 0 kB\n"
+            "HugePages_Total:       0\n"
+            "Hugepagesize:       2048 kB\n"
+            "GPUReclaim:     " + std::to_string(pool_kib) + " kB\n";
+        const gpu_reclaim_result r = gpu_reclaim_account(true, avail_kib * 1024ull, in);
+        check(pool_kib > total_kib, "16F: the reported counter exceeds physical RAM");
+        check(r.applied && r.pool == pool_kib * 1024ull, "16F: the counter is taken as reported");
+        check(r.room == (total_kib - avail_kib - held_kib) * 1024ull, "16F: the room is the bound");
+        check(r.credit == r.room && r.credit < r.pool, "16F: the credit is the room, never the excess");
+        check(r.effective == avail_kib * 1024ull + r.credit && r.effective < total_kib * 1024ull,
+              "16F: the effective figure stays under MemTotal");
+    }
+
     // every fallback returns exactly the raw availability the caller read
     const uint64_t raw = 22649241ull * 1024ull;
     {
