@@ -31,6 +31,7 @@
 #include "ik2_tier.hpp"
 #include "mm3_link.cuh"   // (two GPUs: the copies between them, peer only where tested)
 #include "maya/artifact/gguf_reader.hpp"
+#include "maya/platform/gpu_reclaim.hpp"   // (Kestrel) MAYA_IK2_GPU_RECLAIM: the shared GPUReclaim accounting
 #include "maya/spec/suffix_drafter.hpp"
 #include "../ds4/ds4_watchdog.hpp"   // (--serve's heartbeat rule, maya-ds4's)
 #include "../core/ablate_capture.hpp"   // (MAYA_ABLATE_CAPTURE: tools/ablate_fit.py's read-out)
@@ -194,8 +195,34 @@ size_t hip_apu_mem_room(size_t fr) {
             std::sscanf(line, "MemAvailable: %llu kB", &av_kb);
         }
         std::fclose(mi);
+        // (Kestrel) MAYA_IK2_GPU_RECLAIM=1: count the GPU driver's retained TTM page pool (/proc/meminfo's
+        // GPUReclaim) back into the RAM this integrated device budgets against - a GPU allocation on it
+        // (hipMalloc -> GTT) reuses those pool pages first (phases 16C/16D), while MemAvailable
+        // deliberately leaves them out. Off by default until this engine is rig-validated (0.3.4);
+        // =0/off/false is the explicit off, =1 the opt-in. The margin and the cap below are unchanged,
+        // and missing, malformed or unbounded telemetry credits nothing (maya/platform/gpu_reclaim.hpp).
+        uint64_t avail = av_kb * 1024ull;
+        if (maya::reclaim::gpu_reclaim_enabled(std::getenv("MAYA_IK2_GPU_RECLAIM"), /*default_on=*/false)) {
+            const maya::reclaim::gpu_reclaim_result gr = maya::reclaim::probe_linux(avail);
+            static bool gr_logged = false;   // (one line per process: the opt-in's positive proof)
+            if (!gr_logged) {
+                gr_logged = true;
+                std::fprintf(stderr,
+                             "maya-ik2: GPUReclaim accounting on (MAYA_IK2_GPU_RECLAIM): pool %.1f GiB, "
+                             "live GTT %.1f GiB, room %.1f GiB, credited %.1f GiB -> effective RAM avail "
+                             "%.1f GiB (raw %.1f GiB)%s\n",
+                             (double) gr.pool / (double) (1ull << 30),
+                             (double) gr.gtt_used / (double) (1ull << 30),
+                             (double) gr.room / (double) (1ull << 30),
+                             (double) gr.credit / (double) (1ull << 30),
+                             (double) gr.effective / (double) (1ull << 30),
+                             (double) gr.raw_avail / (double) (1ull << 30),
+                             gr.applied ? "" : "; nothing credited");
+            }
+            avail = gr.effective;
+        }
         const size_t margin = std::max<size_t>((size_t) 8 << 30, (size_t) (tot_kb * 1024 / 10));
-        const size_t room = av_kb * 1024 > margin ? (size_t) (av_kb * 1024 - margin) : 0;
+        const size_t room = avail > margin ? (size_t) (avail - margin) : 0;
         if (av_kb && room < fr) fr = room;
     }
 #endif
@@ -14655,19 +14682,9 @@ int main(int argc, char** argv) {
             cudaDeviceProp p{};
             CU(cudaGetDeviceProperties(&p, 0));
             g_apu = p.integrated && !getenv("IK2_VRAM_GB");   // (IK2_VRAM_GB: tests - the APU as a discrete card)
-            FILE* mi = p.integrated ? std::fopen("/proc/meminfo", "r") : nullptr;
-            if (mi) {
-                char line[256];
-                unsigned long long tot_kb = 0, av_kb = 0;
-                while (std::fgets(line, sizeof line, mi)) {
-                    std::sscanf(line, "MemTotal: %llu kB", &tot_kb);
-                    std::sscanf(line, "MemAvailable: %llu kB", &av_kb);
-                }
-                std::fclose(mi);
-                const size_t margin = std::max<size_t>((size_t) 8 << 30, (size_t) (tot_kb * 1024 / 10));
-                const size_t room = av_kb * 1024 > margin ? (size_t) (av_kb * 1024 - margin) : 0;
-                if (av_kb && room < fr0) fr0 = room;
-            }
+            // (Kestrel) the one APU-room rule above, GPUReclaim-aware - this site used to re-read
+            // /proc/meminfo with its own copy of the formula
+            if (p.integrated) fr0 = hip_apu_mem_room(fr0);
         }
 #endif
 #ifdef MAYA_USE_SYCL   // (IK2_RESERVE_MB, tests: a file that only just fits a card run with every expert in VRAM)

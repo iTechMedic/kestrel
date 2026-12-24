@@ -119,6 +119,18 @@ Why it fits: the engine's own memory grows about 13 KB a token of context (about
 which on the reference PC (128 GB, the helper's 100 GB pool included) still leaves about 10 GB free. On a PC with less
 RAM to spare, or with other big programs running beside Kestrel, keep swap on and expect the slower answers.
 
+**The GPU driver's page pool (`GPUReclaim`).** When a GPU engine exits, its freed GTT / system pages stay in the
+kernel's TTM page pool (`GPUReclaim` in `/proc/meminfo` — ~87 GiB after one DeepSeek run on this PC) and
+`MemAvailable` deliberately leaves them out, even though the kernel reclaims them under pressure and the next GPU
+allocation takes them from the pool first. Kestrel's engines that budget an integrated device count the pool back
+in, bounded by the room no other meminfo line accounts for: DeepSeek, Hy4, GLM and Ling have for a while; NemoChonk
+does by default since 0.3.4 (`MAYA_NC_GPU_RECLAIM=0` is the emergency opt-out; measured 11.6 → 69.7 tok/s decode for
+a NemoChonk start right after a DeepSeek run, Phase 16D). Inkling 2 counts it with **`MAYA_IK2_GPU_RECLAIM=1`**
+(opt-in: validated on this PC's DeepSeek route, not on Inkling 2 yet; `=0`/`off`/`false` keep the raw `MemAvailable`,
+and missing or unreadable telemetry always falls back to it). Qwen4moe keeps its own host-side accounting and does
+not credit the pool yet. Host-side budgets (pinned RAM tiers, host KV) keep the raw `MemAvailable` everywhere: pool
+pages are proven reusable by GPU allocations, not promised to host ones.
+
 ### GPU order and power
 
 - **The R9700 must be HIP device 0 and the 8060S device 1** (`rocminfo | grep -E "Marketing Name|gfx"` lists them in
